@@ -173,6 +173,10 @@ function initSentrySdk(sentryConfiguration: SentryConfiguration): void {
     tracesSampleRate: sentryConfiguration.TRACES_SAMPLE_RATE,
     // Set sampling rate for profiling - this is relative to tracesSampleRate
     profileSessionSampleRate: 1.0,
+    // Attaching stacktraces to logged messages titles every warning issue
+    // `SentryLogger.captureToSentry`. Errors keep their own stack traces.
+    // See https://github.com/getsentry/sentry/issues/86773
+    attachStacktrace: false,
 
     beforeSend,
   });
