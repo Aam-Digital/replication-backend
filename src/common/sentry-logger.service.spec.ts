@@ -71,14 +71,8 @@ describe('SentryLogger', () => {
     it('keeps the stack trace of the log call', async () => {
       const event = await captured((logger) => logger[method](message));
 
-      // matched by file: coverage instrumentation renames the frames' functions
-      // (e.g. `SentryLogger.captureToSentry [as warn]`)
-      const frames = event.threads?.values?.[0]?.stacktrace?.frames ?? [];
-      expect(
-        frames.some((frame) =>
-          frame.filename?.endsWith('sentry-logger.service.ts'),
-        ),
-      ).toBe(true);
+      const stacktrace = event.threads?.values?.[0]?.stacktrace;
+      expect(frameFunctions(stacktrace)).toContain(`SentryLogger.${method}`);
     });
 
     it('keeps its grouping by the normalized message', async () => {
