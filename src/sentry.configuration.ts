@@ -203,30 +203,6 @@ const UPSTREAM_AVAILABILITY_STATUSES: ReadonlySet<number> = new Set([
 ]);
 
 /**
- * The SDK attaches the stack of a captured message (`attachStacktrace`) as a
- * synthetic exception, and Sentry titles such an event by its top in-app frame
- * (e.g. `SentryLogger.captureToSentry`) instead of by the message.
- * Keep that stack as the event's thread instead, so the message is the title.
- */
-function moveSyntheticStacktraceToThread(event: Sentry.ErrorEvent): void {
-  const exceptions = event.exception?.values ?? [];
-  if (
-    exceptions.length === 0 ||
-    !exceptions.every((exception) => exception.mechanism?.synthetic)
-  ) {
-    return;
-  }
-
-  const stacktrace = exceptions[0].stacktrace;
-  delete event.exception;
-  if (stacktrace) {
-    event.threads = {
-      values: [{ stacktrace, crashed: false, current: true }],
-    };
-  }
-}
-
-/**
  * Decide whether an event is reported, and how it is grouped.
  *
  * Exported for testing — the grouping rules here determine whether a Sentry
@@ -258,7 +234,6 @@ export function beforeSend(
 
   if (event.message) {
     event.fingerprint = [normalizeLogMessage(event.message)];
-    moveSyntheticStacktraceToThread(event);
   }
 
   // CouchdbService maps every failed axios response to a bare `HttpException`
