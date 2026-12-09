@@ -57,7 +57,10 @@ bootstrap().catch(async (error: unknown) => {
   // Background work (e.g. the changes feed) keeps the process alive, so
   // without an explicit exit a failed startup leaves a running container that
   // never listens and is never restarted by Docker.
-  new Logger('Bootstrap').error('Startup failed; exiting.', error);
-  await Sentry.close(2000);
-  process.exit(1);
+  try {
+    new Logger('Bootstrap').error('Startup failed; exiting.', error);
+    await Sentry.close(2000);
+  } finally {
+    process.exit(1);
+  }
 });
