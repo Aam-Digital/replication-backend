@@ -5,6 +5,7 @@ const pluginPrettier = require('eslint-config-prettier');
 
 module.exports = [
   {
+    files: ['**/*.ts'],
     languageOptions: {
       parser: tsParser,
       parserOptions: {
@@ -17,7 +18,7 @@ module.exports = [
       },
     },
     plugins: {
-      '@typescript-eslint/eslint-plugin': tsPlugin,
+      '@typescript-eslint': tsPlugin,
     },
     rules: {
       '@typescript-eslint/interface-name-prefix': 'off',

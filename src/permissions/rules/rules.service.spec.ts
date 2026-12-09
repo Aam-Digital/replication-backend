@@ -787,7 +787,6 @@ describe('RulesService', () => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
 
     const initPromise = freshService.onModuleInit();
-    // eslint-disable-next-line @typescript-eslint/no-empty-function
     initPromise.catch(() => {});
 
     await jest.advanceTimersByTimeAsync(10_000);
