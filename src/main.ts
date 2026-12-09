@@ -1,6 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import * as Sentry from '@sentry/node';
 import cookieParser from 'cookie-parser';
 import * as dotenv from 'dotenv';
 import { AppModule } from './app.module';
@@ -50,4 +52,12 @@ async function bootstrap() {
 
   await app.listen(process.env.PORT || 3000);
 }
-bootstrap();
+
+bootstrap().catch(async (error: unknown) => {
+  // Background work (e.g. the changes feed) keeps the process alive, so
+  // without an explicit exit a failed startup leaves a running container that
+  // never listens and is never restarted by Docker.
+  new Logger('Bootstrap').error('Startup failed; exiting.', error);
+  await Sentry.close(2000);
+  process.exit(1);
+});

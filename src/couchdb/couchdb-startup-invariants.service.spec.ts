@@ -1,6 +1,6 @@
 import { HttpException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { NEVER, of, throwError } from 'rxjs';
+import { defer, NEVER, of, throwError } from 'rxjs';
 import { RulesService } from '../permissions/rules/rules.service';
 import { CouchdbStartupInvariantsService } from './couchdb-startup-invariants.service';
 import { CouchdbService } from './couchdb.service';
@@ -110,6 +110,64 @@ describe('CouchdbStartupInvariantsService', () => {
 
     expect(couchdbService.createDb).toHaveBeenCalledWith('app');
     expect(couchdbService.createDb).toHaveBeenCalledWith('app-attachments');
+  });
+
+  describe('while CouchDB is not reachable yet', () => {
+    let attempts: number;
+
+    /** like the real HTTP call, every retry (re-subscription) is a new request */
+    function createDbFailing(status: number, times = Infinity) {
+      attempts = 0;
+      couchdbService.createDb.mockReturnValue(
+        defer(() =>
+          ++attempts <= times
+            ? throwError(() => fakeHttpException(status))
+            : of({ ok: true }),
+        ),
+      );
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      stubCouchdb();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('retries creating the databases until CouchDB answers', async () => {
+      createDbFailing(502, 2);
+      const init = buildService().onModuleInit();
+
+      await jest.advanceTimersByTimeAsync(3_000);
+
+      await expect(init).resolves.toBeUndefined();
+      expect(attempts).toBe(4); // app: 2 failures + success, attachments: success
+    });
+
+    it('gives up after the retry budget so startup fails', async () => {
+      createDbFailing(502);
+      const init = buildService().onModuleInit();
+      const assertion = expect(init).rejects.toBeInstanceOf(HttpException);
+
+      await jest.advanceTimersByTimeAsync(120_000);
+
+      await assertion;
+      expect(attempts).toBe(
+        CouchdbStartupInvariantsService.CREATE_DB_MAX_RETRIES + 1,
+      );
+    });
+
+    it('does not retry an error that is not transient', async () => {
+      createDbFailing(401);
+
+      await expect(buildService().onModuleInit()).rejects.toBeInstanceOf(
+        HttpException,
+      );
+      expect(attempts).toBe(1);
+    });
   });
 
   it('uses PERMISSION_DB instead of the default "app" when configured', async () => {

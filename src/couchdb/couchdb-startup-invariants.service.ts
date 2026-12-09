@@ -6,7 +6,9 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, retry, throwError, timer } from 'rxjs';
+import { exponentialBackoffDelay } from '../common/exponential-backoff';
+import { isLikelyTransientError } from '../common/http-error-classification';
 import { RulesService } from '../permissions/rules/rules.service';
 import { CouchdbService } from './couchdb.service';
 
@@ -27,6 +29,13 @@ const ATTACHMENTS_DB = 'app-attachments';
  */
 @Injectable()
 export class CouchdbStartupInvariantsService implements OnModuleInit {
+  /**
+   * Retries while CouchDB is not reachable yet, e.g. still booting after a
+   * host restart: 1s, 2s, 4s, 8s, then 10s each, about a minute in total.
+   */
+  static readonly CREATE_DB_MAX_RETRIES = 9;
+  static readonly CREATE_DB_MAX_DELAY_MS = 10_000;
+
   private readonly logger = new Logger(CouchdbStartupInvariantsService.name);
 
   constructor(
@@ -69,7 +78,27 @@ export class CouchdbStartupInvariantsService implements OnModuleInit {
   /** Idempotent; only helps a fresh install - an existing, misconfigured database is caught by {@link assertSecurityIsLockedDown} below. */
   private async ensureDatabasesExist(primaryDb: string): Promise<void> {
     for (const db of [primaryDb, ATTACHMENTS_DB]) {
-      await firstValueFrom(this.couchdbService.createDb(db));
+      await firstValueFrom(
+        this.couchdbService.createDb(db).pipe(
+          retry({
+            count: CouchdbStartupInvariantsService.CREATE_DB_MAX_RETRIES,
+            delay: (error: unknown, retryCount: number) => {
+              if (!isLikelyTransientError(error)) {
+                return throwError(() => error);
+              }
+              const delayMs = exponentialBackoffDelay(retryCount - 1, {
+                maxMs: CouchdbStartupInvariantsService.CREATE_DB_MAX_DELAY_MS,
+              });
+              this.logger.log('CouchDB not reachable yet; retrying.', {
+                db,
+                attempt: retryCount,
+                retryDelayMs: delayMs,
+              });
+              return timer(delayMs);
+            },
+          }),
+        ),
+      );
     }
   }
 
