@@ -19,6 +19,7 @@ describe('CouchdbStartupInvariantsService', () => {
   let configService: ConfigService;
   let errorSpy: jest.SpyInstance;
   let warnSpy: jest.SpyInstance;
+  let createDbAttempts: number;
 
   /** the canonical document create-couchdb.sh's --with-permissions mode applies */
   const lockedDownSecurity: SecurityDoc = {
@@ -63,21 +64,34 @@ describe('CouchdbStartupInvariantsService', () => {
   }
 
   /**
-   * Stubs `couchdbService.get` for all checks at once, defaulting to the
-   * happy path (both primary dbs and every other known database locked
-   * down, no jwt_keys) and overriding only what a test cares about.
+   * Stubs `couchdbService` for all checks at once, defaulting to the
+   * happy path (databases created, both primary dbs and every other known
+   * database locked down, no jwt_keys) and overriding only what a test
+   * cares about.
    */
   function stubCouchdb({
     securityByDb = {},
     jwtKeys = 'absent',
     allDbs = ['app', 'app-attachments', '_users', 'report-calculation'],
     allDbsResult = 'ok',
+    createDbFailures = { status: 502, times: 0 },
   }: {
     securityByDb?: Record<string, SecurityDoc | 'unreadable'>;
     jwtKeys?: 'absent' | 'forbidden' | Record<string, string>;
     allDbs?: string[];
     allDbsResult?: 'ok' | 'forbidden';
+    /** the first `times` attempts to create a database fail with `status` */
+    createDbFailures?: { status: number; times: number };
   } = {}) {
+    createDbAttempts = 0;
+    couchdbService.createDb.mockReturnValue(
+      // like the real HTTP call, every retry (re-subscription) is a new request
+      defer(() =>
+        ++createDbAttempts <= createDbFailures.times
+          ? throwError(() => fakeHttpException(createDbFailures.status))
+          : of({ ok: true }),
+      ),
+    );
     couchdbService.get.mockImplementation((db?: string, docId?: string) => {
       if (db === undefined && docId === '_all_dbs') {
         if (allDbsResult === 'forbidden')
@@ -113,24 +127,9 @@ describe('CouchdbStartupInvariantsService', () => {
   });
 
   describe('while CouchDB is not reachable yet', () => {
-    let attempts: number;
-
-    /** like the real HTTP call, every retry (re-subscription) is a new request */
-    function createDbFailing(status: number, times = Infinity) {
-      attempts = 0;
-      couchdbService.createDb.mockReturnValue(
-        defer(() =>
-          ++attempts <= times
-            ? throwError(() => fakeHttpException(status))
-            : of({ ok: true }),
-        ),
-      );
-    }
-
     beforeEach(() => {
       jest.useFakeTimers();
       jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
-      stubCouchdb();
     });
 
     afterEach(() => {
@@ -138,35 +137,35 @@ describe('CouchdbStartupInvariantsService', () => {
     });
 
     it('retries creating the databases until CouchDB answers', async () => {
-      createDbFailing(502, 2);
+      stubCouchdb({ createDbFailures: { status: 502, times: 2 } });
       const init = buildService().onModuleInit();
 
       await jest.advanceTimersByTimeAsync(3_000);
 
-      await expect(init).resolves.toBeUndefined();
-      expect(attempts).toBe(4); // app: 2 failures + success, attachments: success
+      await init;
+      expect(createDbAttempts).toBe(4); // app: 2 failures + success, attachments: success
     });
 
     it('gives up after the retry budget so startup fails', async () => {
-      createDbFailing(502);
+      stubCouchdb({ createDbFailures: { status: 502, times: Infinity } });
       const init = buildService().onModuleInit();
       const assertion = expect(init).rejects.toBeInstanceOf(HttpException);
 
       await jest.advanceTimersByTimeAsync(120_000);
 
       await assertion;
-      expect(attempts).toBe(
+      expect(createDbAttempts).toBe(
         CouchdbStartupInvariantsService.CREATE_DB_MAX_RETRIES + 1,
       );
     });
 
     it('does not retry an error that is not transient', async () => {
-      createDbFailing(401);
+      stubCouchdb({ createDbFailures: { status: 401, times: Infinity } });
 
       await expect(buildService().onModuleInit()).rejects.toBeInstanceOf(
         HttpException,
       );
-      expect(attempts).toBe(1);
+      expect(createDbAttempts).toBe(1);
     });
   });
 
