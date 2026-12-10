@@ -19,7 +19,7 @@ config_version = "0"
 # vulnerable path is unreachable. The fix (0.7.2) is ESM-only and incompatible
 # with this CommonJS service, so 0.5.0 is pinned intentionally.
 [[ignore]]
-linters = ["trivy", "osv-scanner"]
+linters = ["osv-scanner"]
 rules = ["CVE-2025-9910", "GHSA-33vc-wfww-vjfv"]
 
 exclude_patterns = [
@@ -118,9 +118,9 @@ mode = "comment"
 
 [[plugin]]
 name = "trivy"
+# Only config (IaC) checks: dependency vulnerabilities are covered by osv-scanner.
 drivers = [
   "config",
-  "fs-vuln",
 ]
 
 [[plugin]]
@@ -128,3 +128,6 @@ name = "trufflehog"
 
 [[plugin]]
 name = "yamllint"
+
+[[plugin]]
+name = "zizmor"
