@@ -13,15 +13,8 @@ import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-do
 import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { DocumentRule, RulesService } from '../rules/rules.service';
 
-const actions = [
-  'read',
-  'create',
-  'update',
-  'delete',
-  'manage', // Matches any actions
-] as const;
-
-export type Action = (typeof actions)[number];
+/** `manage` matches any action */
+export type Action = 'read' | 'create' | 'update' | 'delete' | 'manage';
 type Subject = InferSubjects<typeof DatabaseDocument> | string;
 export type DocumentAbility = MongoAbility<[Action, Subject]>;
 export const createDocumentAbility =
