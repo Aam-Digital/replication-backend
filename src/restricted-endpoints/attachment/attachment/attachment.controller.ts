@@ -98,7 +98,7 @@ export class AttachmentController {
     @Req() request: Request,
     @Res() response: Response,
   ) {
-    await this.ensurePermissions(user, 'update', db, docId, property);
+    await this.ensurePermissions(user, 'update', db, docId);
     this.proxy(request, response, () => undefined);
   }
 
@@ -120,7 +120,7 @@ export class AttachmentController {
     @Req() request: Request,
     @Res() response: Response,
   ) {
-    await this.ensurePermissions(user, 'read', db, docId, property);
+    await this.ensurePermissions(user, 'read', db, docId);
     this.proxy(request, response, () => undefined);
   }
 
@@ -140,7 +140,7 @@ export class AttachmentController {
     @Query() params: QueryParams,
     @User() user: UserInfo,
   ) {
-    await this.ensurePermissions(user, 'delete', db, docId, property);
+    await this.ensurePermissions(user, 'delete', db, docId);
     return this.couchDB.delete(db, `${docId}/${property}`, params);
   }
 
@@ -149,7 +149,6 @@ export class AttachmentController {
     action: Action,
     db: string,
     docId: string,
-    property: string,
   ) {
     const doc = await firstValueFrom(
       this.couchDB.get(db.replace(/-attachments$/, ''), docId),

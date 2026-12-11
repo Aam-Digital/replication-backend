@@ -4,6 +4,11 @@ const tsParser = require('@typescript-eslint/parser');
 const pluginPrettier = require('eslint-config-prettier');
 
 module.exports = [
+  { ignores: ['dist/', 'coverage/'] },
+  ...tsPlugin.configs['flat/recommended'].map((config) => ({
+    ...config,
+    files: ['**/*.ts'],
+  })),
   {
     files: ['**/*.ts'],
     languageOptions: {
@@ -11,10 +16,6 @@ module.exports = [
       parserOptions: {
         tsconfigRootDir: __dirname,
         sourceType: 'module',
-      },
-      globals: {
-        node: true,
-        jest: true,
       },
     },
     plugins: {
@@ -25,6 +26,10 @@ module.exports = [
       '@typescript-eslint/explicit-function-return-type': 'off',
       '@typescript-eslint/explicit-module-boundary-types': 'off',
       '@typescript-eslint/no-explicit-any': 'off',
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', ignoreRestSiblings: true },
+      ],
     },
   },
   pluginPrettier,

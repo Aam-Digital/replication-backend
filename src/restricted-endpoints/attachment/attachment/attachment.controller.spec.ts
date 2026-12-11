@@ -1,10 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AttachmentController } from './attachment.controller';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
-import {
-  DocumentAbility,
-  PermissionService,
-} from '../../../permissions/permission/permission.service';
+import { PermissionService } from '../../../permissions/permission/permission.service';
 import { of } from 'rxjs';
 import { authGuardMockProviders } from '../../../auth/auth-guard-mock.providers';
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
