@@ -61,7 +61,7 @@
     "@types/js-yaml": "4.0.9",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/lodash": "^4.17.28",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/passport-jwt": "^4.0.2",
     "@types/passport-local": "^1.0.38",
     "@types/supertest": "^7.2.1",
