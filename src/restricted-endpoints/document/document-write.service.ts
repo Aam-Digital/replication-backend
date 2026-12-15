@@ -14,6 +14,7 @@ import {
 import { AuditService } from '../../audit/audit.service';
 import {
   AttachmentCleanupService,
+  assertPlainDbName,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
 import { UserInfo } from '../session/user-auth.dto';
@@ -47,6 +48,7 @@ export class DocumentWriteService {
     user: UserInfo,
     ifMatch?: string,
   ): Promise<DocSuccess> {
+    assertPlainDbName(db);
     document._id = docId;
     if (document._deleted) {
       this.assertNoAttachmentsDocDeletion(db);
@@ -129,6 +131,7 @@ export class DocumentWriteService {
     user: UserInfo,
     queryParams?: QueryParams,
   ): Promise<DocSuccess> {
+    assertPlainDbName(db);
     this.assertNoAttachmentsDocDeletion(db);
 
     const document = await firstValueFrom(

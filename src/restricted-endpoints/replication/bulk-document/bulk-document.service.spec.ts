@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EMPTY, of } from 'rxjs';
@@ -329,6 +330,22 @@ describe('BulkDocumentService', () => {
 
       expect(forwardedIds()).toEqual(['Child:2']);
       expect(response[0]).toEqual(forbidden(childDoc));
+    });
+
+    it('rejects a percent-encoded db name, which CouchDB would decode to the attachments db', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      stubCouchdb({ existing: [childDoc] });
+
+      await expect(
+        service.handleBulkDocs(
+          { new_edits: true, docs: [deleted(childDoc)] },
+          normalUser,
+          'app%2Dattachments',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockCouchDBService.post).not.toHaveBeenCalled();
     });
 
     it('returns a result for every submitted doc in its original position', async () => {

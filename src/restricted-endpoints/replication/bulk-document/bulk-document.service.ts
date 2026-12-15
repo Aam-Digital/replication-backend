@@ -20,6 +20,7 @@ import { DocumentFilterService } from '../document-filter/document-filter.servic
 import { AuditService } from '../../../audit/audit.service';
 import {
   AttachmentCleanupService,
+  assertPlainDbName,
   isAttachmentsDb,
 } from '../../../couchdb/attachment-cleanup.service';
 
@@ -105,6 +106,7 @@ export class BulkDocumentService {
     user: UserInfo,
     db: string,
   ): Promise<BulkDocsResponse> {
+    assertPlainDbName(db);
     const existingDocs = await this.fetchExistingDocs(request.docs, db);
     const decisions = this.decideWrites(request, user, existingDocs, db);
     const forwarded: BulkDocsRequest = {

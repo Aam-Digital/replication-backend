@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { of, throwError } from 'rxjs';
 import { DocumentWriteService } from './document-write.service';
 import { UserInfo } from '../session/user-auth.dto';
@@ -126,6 +126,37 @@ it.each([
     const { service, couchdb } = makeService({ existingDoc });
 
     await expect(write(service)).rejects.toThrow(ForbiddenException);
+    expect(couchdb.delete).not.toHaveBeenCalled();
+    expect(couchdb.put).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    'DELETE',
+    (service: DocumentWriteService) =>
+      service.deleteDocument('app%2Dattachments', 'Child:1', user, {
+        rev: '1-a',
+      }),
+  ],
+  [
+    'PUT with _deleted',
+    (service: DocumentWriteService) =>
+      service.putDocument(
+        'app%2Dattachments',
+        'Child:1',
+        { _id: 'Child:1', _rev: '1-a', _deleted: true },
+        user,
+      ),
+  ],
+])(
+  'rejects a percent-encoded db name (%s), which CouchDB would decode to the attachments db',
+  async (_method, write) => {
+    const existingDoc = { _id: 'Child:1', _rev: '1-a' };
+    const { service, couchdb } = makeService({ existingDoc });
+
+    await expect(write(service)).rejects.toThrow(BadRequestException);
+    expect(couchdb.get).not.toHaveBeenCalled();
     expect(couchdb.delete).not.toHaveBeenCalled();
     expect(couchdb.put).not.toHaveBeenCalled();
   },

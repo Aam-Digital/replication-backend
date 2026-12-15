@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { CouchdbService } from './couchdb.service';
 import { AllDocsResponse } from '../restricted-endpoints/replication/bulk-document/couchdb-dtos/all-docs.dto';
@@ -18,6 +18,22 @@ import {
  */
 export function isAttachmentsDb(db: string): boolean {
   return db.endsWith('-attachments');
+}
+
+/**
+ * Reject a percent-encoded database name before {@link isAttachmentsDb} checks it.
+ *
+ * The route param is decoded once and then forwarded to CouchDB as is, which decodes
+ * it again: `app%2Dattachments` would pass the check but reach `app-attachments`.
+ * A real CouchDB database name never contains `%`.
+ */
+export function assertPlainDbName(db: string): void {
+  if (db.includes('%')) {
+    throw new BadRequestException(
+      'illegal_database_name',
+      'Invalid database name',
+    );
+  }
 }
 
 /**
