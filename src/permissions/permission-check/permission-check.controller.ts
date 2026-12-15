@@ -23,7 +23,11 @@ import { firstValueFrom } from 'rxjs';
 import { BasicAuthGuard } from '../../auth/guards/basic-auth/basic-auth.guard';
 import { CouchdbService } from '../../couchdb/couchdb.service';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
-import { Action, PermissionService } from '../permission/permission.service';
+import {
+  Action,
+  actions,
+  PermissionService,
+} from '../permission/permission.service';
 import { UserIdentityService } from '../user-identity/user-identity.service';
 import { PermissionCheckRequestDto } from './permission-check.request.dto';
 
@@ -36,13 +40,7 @@ import { PermissionCheckRequestDto } from './permission-check.request.dto';
 @Controller('permissions')
 export class PermissionCheckController {
   private readonly logger = new Logger(PermissionCheckController.name);
-  private static readonly VALID_ACTIONS = new Set<Action>([
-    'read',
-    'create',
-    'update',
-    'delete',
-    'manage',
-  ]);
+  private static readonly VALID_ACTIONS = new Set<Action>(actions);
   private static readonly MAX_USER_IDS_PER_REQUEST = 100;
 
   constructor(

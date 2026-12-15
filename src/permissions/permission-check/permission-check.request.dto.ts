@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Action } from '../permission/permission.service';
+import { Action, actions } from '../permission/permission.service';
 
 /**
  * Payload for batch permission checks.
@@ -21,7 +21,7 @@ export class PermissionCheckRequestDto {
 
   @ApiProperty({
     description: 'Action to evaluate.',
-    enum: ['read', 'create', 'update', 'delete', 'manage'],
+    enum: [...actions],
     default: 'read',
     required: false,
   })
