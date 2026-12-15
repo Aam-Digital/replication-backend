@@ -1,4 +1,8 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { permittedFieldsOf } from '@casl/ability/extra';
 import { pick } from 'lodash';
@@ -8,7 +12,10 @@ import {
   PermissionService,
 } from '../../permissions/permission/permission.service';
 import { AuditService } from '../../audit/audit.service';
-import { AttachmentCleanupService } from '../../couchdb/attachment-cleanup.service';
+import {
+  AttachmentCleanupService,
+  isAttachmentsDb,
+} from '../../couchdb/attachment-cleanup.service';
 import { UserInfo } from '../session/user-auth.dto';
 import {
   DatabaseDocument,
@@ -41,6 +48,9 @@ export class DocumentWriteService {
     ifMatch?: string,
   ): Promise<DocSuccess> {
     document._id = docId;
+    if (document._deleted) {
+      this.assertNoAttachmentsDocDeletion(db);
+    }
 
     const existingDoc = await firstValueFrom(
       this.couchdbService.get(db, docId),
@@ -119,6 +129,8 @@ export class DocumentWriteService {
     user: UserInfo,
     queryParams?: QueryParams,
   ): Promise<DocSuccess> {
+    this.assertNoAttachmentsDocDeletion(db);
+
     const document = await firstValueFrom(
       this.couchdbService.get(db, docId, queryParams),
     );
@@ -146,6 +158,16 @@ export class DocumentWriteService {
     );
     await this.attachmentCleanupService.cleanupForDeletedDocs(db, [docId]);
     return result;
+  }
+
+  /** see {@link isAttachmentsDb} */
+  private assertNoAttachmentsDocDeletion(db: string): void {
+    if (isAttachmentsDb(db)) {
+      throw new ForbiddenException(
+        'forbidden',
+        'Attachment documents are deleted together with their entity',
+      );
+    }
   }
 
   /**

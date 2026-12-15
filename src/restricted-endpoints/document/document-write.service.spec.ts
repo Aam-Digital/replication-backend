@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { of, throwError } from 'rxjs';
 import { DocumentWriteService } from './document-write.service';
 import { UserInfo } from '../session/user-auth.dto';
@@ -99,6 +100,36 @@ it('cleans up the attachments doc after a successful delete', async () => {
     'Child:1',
   ]);
 });
+
+it.each([
+  [
+    'DELETE',
+    (service: DocumentWriteService) =>
+      service.deleteDocument('app-attachments', 'Child:1', user, {
+        rev: '1-a',
+      }),
+  ],
+  [
+    'PUT with _deleted',
+    (service: DocumentWriteService) =>
+      service.putDocument(
+        'app-attachments',
+        'Child:1',
+        { _id: 'Child:1', _rev: '1-a', _deleted: true },
+        user,
+      ),
+  ],
+])(
+  'refuses to delete a whole attachments doc (%s), which only the server does with its entity',
+  async (_method, write) => {
+    const existingDoc = { _id: 'Child:1', _rev: '1-a' };
+    const { service, couchdb } = makeService({ existingDoc });
+
+    await expect(write(service)).rejects.toThrow(ForbiddenException);
+    expect(couchdb.delete).not.toHaveBeenCalled();
+    expect(couchdb.put).not.toHaveBeenCalled();
+  },
+);
 
 it('does not clean up attachments when delete permission is missing', async () => {
   const existingDoc = { _id: 'Child:1', _rev: '1-a', name: 'A' };
