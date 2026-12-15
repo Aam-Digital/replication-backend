@@ -13,7 +13,7 @@ import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-do
 import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { DocumentRule, RulesService } from '../rules/rules.service';
 
-const actions = [
+export const actions = [
   'read',
   'create',
   'update',
