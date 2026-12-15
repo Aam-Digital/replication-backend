@@ -18,7 +18,11 @@ import { Ability } from '@casl/ability';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 import { AuditService } from '../../../audit/audit.service';
-import { AttachmentCleanupService } from '../../../couchdb/attachment-cleanup.service';
+import {
+  AttachmentCleanupService,
+  assertPlainDbName,
+  isAttachmentsDb,
+} from '../../../couchdb/attachment-cleanup.service';
 
 /**
  * Handle bulk document requests with the remote CouchDB server
@@ -102,8 +106,9 @@ export class BulkDocumentService {
     user: UserInfo,
     db: string,
   ): Promise<BulkDocsResponse> {
+    assertPlainDbName(db);
     const existingDocs = await this.fetchExistingDocs(request.docs, db);
-    const decisions = this.decideWrites(request, user, existingDocs);
+    const decisions = this.decideWrites(request, user, existingDocs, db);
     const forwarded: BulkDocsRequest = {
       new_edits: request.new_edits,
       docs: request.docs.filter((_, i) => decisions[i] === 'forward'),
@@ -193,8 +198,11 @@ export class BulkDocumentService {
     request: BulkDocsRequest,
     user: UserInfo,
     existingDocs: Map<string, DatabaseDocument>,
+    db: string,
   ): WriteDecision[] {
     const ability = this.permissionService.getAbilityFor(user);
+    // see isAttachmentsDb: whole attachments docs are only deleted by the server
+    const deletionsAllowed = !isAttachmentsDb(db);
     const deniedIds: string[] = [];
     const deniedActions: Partial<Record<WriteAction, number>> = {};
 
@@ -204,7 +212,10 @@ export class BulkDocumentService {
       }
       const existingDoc = existingDocs.get(doc._id);
       const action = requiredAction(doc, existingDoc);
-      if (ability.can(action, existingDoc ?? doc)) {
+      const permitted =
+        (deletionsAllowed || !doc._deleted) &&
+        ability.can(action, existingDoc ?? doc);
+      if (permitted) {
         return 'forward';
       }
       deniedIds.push(doc._id);

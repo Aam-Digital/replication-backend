@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EMPTY, of } from 'rxjs';
@@ -312,6 +313,39 @@ describe('BulkDocumentService', () => {
       );
 
       expect(forwardedIds()).toEqual(['School:2']);
+    });
+
+    it('never forwards the deletion of a whole attachments doc, even with full permissions', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      const otherChild = { ...getChildDoc(), _id: 'Child:2' };
+      stubCouchdb({ existing: [childDoc, otherChild] });
+
+      const response = await service.handleBulkDocs(
+        { new_edits: true, docs: [deleted(childDoc), otherChild] },
+        normalUser,
+        'app-attachments',
+      );
+
+      expect(forwardedIds()).toEqual(['Child:2']);
+      expect(response[0]).toEqual(forbidden(childDoc));
+    });
+
+    it('rejects a percent-encoded db name, which CouchDB would decode to the attachments db', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      stubCouchdb({ existing: [childDoc] });
+
+      await expect(
+        service.handleBulkDocs(
+          { new_edits: true, docs: [deleted(childDoc)] },
+          normalUser,
+          'app%2Dattachments',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockCouchDBService.post).not.toHaveBeenCalled();
     });
 
     it('returns a result for every submitted doc in its original position', async () => {
