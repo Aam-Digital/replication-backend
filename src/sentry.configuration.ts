@@ -241,10 +241,9 @@ export function beforeSend(
   }
 
   // CouchdbService maps every failed axios response to a bare `HttpException`
-  // (see `initMapAxiosErrorsToNestjsExceptions`), whose message renders as the
-  // constant string "Http Exception". Sentry groups on that, so without an
-  // explicit fingerprint every CouchDB fault — any status, any route — merges
-  // into one opaque issue with no status and no route in its title. Fingerprint
+  // (see `initMapAxiosErrorsToNestjsExceptions`). Its message names only the
+  // status and CouchDB's error code (`describeCouchdbFailure`), never the
+  // route, so it is no basis for grouping on its own. Fingerprint
   // on status, and on route where the route is what distinguishes one fault
   // from another (see {@link UPSTREAM_AVAILABILITY_STATUSES}), so distinct
   // faults stay distinct and each group is diagnosable on its own.

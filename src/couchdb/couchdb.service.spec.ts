@@ -83,6 +83,19 @@ describe('CouchdbService', () => {
     expect(result).toBeInstanceOf(HttpException);
     expect(result.getStatus()).toBe(404);
     expect(result.getResponse()).toBe(axiosError.response.data);
+    expect(result.message).toBe('CouchDB responded 404 not_found');
+  });
+
+  it('should name the status in the message when CouchDB sends no error code', async () => {
+    const axiosError = { response: { data: 'Internal error', status: 500 } };
+
+    const result = await responseInterceptor(axiosError).catch(
+      (err: HttpException) => err,
+    );
+
+    expect(result.getStatus()).toBe(500);
+    expect(result.getResponse()).toBe('Internal error');
+    expect(result.message).toBe('CouchDB responded 500');
   });
 
   it('should map a failed request that carries a success status to Bad Gateway', async () => {

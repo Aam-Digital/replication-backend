@@ -104,10 +104,15 @@ export class CouchdbService {
         HttpStatus.BAD_GATEWAY,
       );
     }
-    return new HttpException(
+    const exception = new HttpException(
       response.data as string | Record<string, unknown>,
       response.status,
     );
+    // HttpException renders an object body as the constant "Http Exception",
+    // which leaves Sentry titles and logs without any hint of what CouchDB
+    // answered. Only the message changes; the body sent to the client does not.
+    exception.message = describeCouchdbFailure(response.status, response.data);
+    return exception;
   }
 
   head(
@@ -328,4 +333,21 @@ export class CouchdbService {
         }),
       );
   }
+}
+
+/**
+ * A short, stable description of a failed CouchDB response, e.g.
+ * "CouchDB responded 409 conflict". Uses only the status and CouchDB's `error`
+ * code, never the `reason`, which can contain document ids.
+ */
+export function describeCouchdbFailure(status: number, data: unknown): string {
+  const error =
+    data !== null &&
+    typeof data === 'object' &&
+    typeof (data as { error?: unknown }).error === 'string'
+      ? (data as { error: string }).error
+      : undefined;
+  return error
+    ? `CouchDB responded ${status} ${error}`
+    : `CouchDB responded ${status}`;
 }
