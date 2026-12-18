@@ -117,12 +117,11 @@ describe('Session & document endpoints (e2e)', () => {
         .set(...basicAuth('cache-victim', 'right-pw'))
         .expect(200);
 
-      const res = await request(ctx.app.getHttpServer())
+      // invalid credentials are rejected, not treated as anonymous
+      await request(ctx.app.getHttpServer())
         .get('/_session')
         .set(...basicAuth('cache-victim', 'wrong-pw'))
-        .expect(200);
-      // falls through all auth modes -> anonymous
-      expect(res.body.userCtx ?? null).toBeNull();
+        .expect(401);
     });
   });
 

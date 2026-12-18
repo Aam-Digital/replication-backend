@@ -207,7 +207,11 @@ export class ChangesController {
 
       progress.iterations++;
       progress.totalFetched += batch._totalFetchedFromCouch ?? 0;
-      progress.lostPermissions.push(...(batch.lostPermissions ?? []));
+      if (user) {
+        // never for anonymous requests: they have no local data to clean up, and a client
+        // whose credentials were not recognized must not purge everything it may not read publicly
+        progress.lostPermissions.push(...(batch.lostPermissions ?? []));
+      }
       progress.lastSeq = batch.last_seq;
       progress.pending = batch.pending;
       since = batch.last_seq;
