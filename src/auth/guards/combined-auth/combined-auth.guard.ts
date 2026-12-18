@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { setUser } from '@sentry/node';
 import { Request, Response } from 'express';
+import { TOKEN_KEY } from '../../cookie/cookie.service';
 import { ONLY_AUTHENTICATED_KEY } from '../../only-authenticated.decorator';
 import { BasicAuthGuard } from '../basic-auth/basic-auth.guard';
 import { JwtBearerGuard } from '../jwt-bearer/jwt-bearer.guard';
@@ -22,9 +23,16 @@ import { JwtCookieGuard } from '../jwt-cookie/jwt-cookie.guard';
  * 2. Cookie - using the JWT_SECRET env
  * 3. Bearer - verified against the issuing Keycloak realm's JWKS (KEYCLOAK_ADMIN_BASE_URL / KEYCLOAK_REALM)
  *
- * On default, the guard always passes, but might set `undefined` as the user object.
+ * A request without any credentials passes the guard as anonymous user (`undefined` user object),
+ * so that public access (rules of the `_public` role) works.
  * To change this behavior and return a `401` if a user is not authenticated
  * use the `@OnlyAuthenticated()` decorator on a method or class level.
+ *
+ * A request that carries credentials which fail validation (e.g. an expired Bearer token)
+ * always receives a `401`, also without `@OnlyAuthenticated()`:
+ * answering it as anonymous user would give the client wrong data for its identity
+ * (e.g. `_changes` reporting all its documents as lost permissions),
+ * while a `401` tells the client to renew its session and retry.
  *
  * The middleware always throws an exception if the request is unauthenticated.
  *
@@ -40,8 +48,8 @@ export class CombinedAuthGuard implements CanActivate, NestMiddleware {
 
   /**
    * This method is executed when used as a guard. On requests or controllers.
-   * On default, the guard will pass every request and set the `user` property on the request if authenticated.
-   * By using the `@OnlyAuthenticated()` decorator, unauthenticated requests will receive an error.
+   * On default, the guard will pass every request without credentials and set the `user` property on the request if authenticated.
+   * Requests with invalid credentials and, if the `@OnlyAuthenticated()` decorator is used, unauthenticated requests will receive an error.
    * @param context
    */
   canActivate(context: ExecutionContext): Promise<boolean> {
@@ -58,10 +66,13 @@ export class CombinedAuthGuard implements CanActivate, NestMiddleware {
       .catch((err) => {
         if (onlyAuthenticated) {
           throw err;
-        } else {
-          req.user = undefined;
-          return true;
         }
+        if (hasCredentials(req)) {
+          clearInvalidCookie(req, context.switchToHttp().getResponse());
+          throw err;
+        }
+        req.user = undefined;
+        return true;
       });
   }
 
@@ -93,5 +104,25 @@ export class CombinedAuthGuard implements CanActivate, NestMiddleware {
       .canActivate(context)
       .catch(() => this.jwtCookieGuard.canActivate(context))
       .catch(() => this.jwtBearerGuard.canActivate(context));
+  }
+}
+
+/**
+ * Whether the request tries to authenticate at all,
+ * i.e. carries an `Authorization` header or a (non-empty) auth cookie.
+ * An empty cookie is what the logout endpoint leaves behind.
+ */
+function hasCredentials(req: Request): boolean {
+  return !!req.headers?.authorization?.trim() || !!req.cookies?.[TOKEN_KEY];
+}
+
+/**
+ * The auth cookie is httpOnly, so the client cannot remove an invalid one itself.
+ * Expire it, so that the client is not stuck with `401` responses (e.g. on a public form)
+ * until the cookie expires.
+ */
+function clearInvalidCookie(req: Request, res: Response | undefined): void {
+  if (req.cookies?.[TOKEN_KEY] && res?.clearCookie) {
+    res.clearCookie(TOKEN_KEY, { httpOnly: true });
   }
 }
