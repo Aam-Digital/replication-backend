@@ -12,8 +12,8 @@ import {
  * Whether `db` holds the files of the entities of another database (`<db>-attachments`).
  *
  * A whole document there is only ever deleted by this server, together with its
- * entity (see {@link AttachmentCleanupService}). Clients may remove single files, but
- * not the whole document: deleting it while its entity still exists would destroy all
+ * entity (see {@link AttachmentCleanupService}). Clients may create it and add or remove
+ * single files, but not delete or overwrite the whole document: either would destroy all
  * files of a record that itself was not changed at all.
  */
 export function isAttachmentsDb(db: string): boolean {

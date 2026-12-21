@@ -1,5 +1,7 @@
 import {
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -100,6 +102,9 @@ export class DocumentWriteService {
     ) {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
     }
+    if (isAttachmentsDb(db)) {
+      this.refuseAttachmentsDocUpdate(document, ifMatch);
+    }
 
     const finalDoc = this.applyPermissions(
       this.permissionService.getAbilityFor(user),
@@ -171,6 +176,28 @@ export class DocumentWriteService {
         'Attachment documents are deleted together with their entity',
       );
     }
+  }
+
+  /**
+   * An existing attachments doc is only changed one file at a time (see {@link isAttachmentsDb}).
+   *
+   * A write without rev is what CouchDB answers with a conflict, e.g. a client's create
+   * racing another one, so it gets the same answer here.
+   */
+  private refuseAttachmentsDocUpdate(
+    document: DatabaseDocument,
+    ifMatch?: string,
+  ): never {
+    if (!document._rev && !ifMatch) {
+      throw new HttpException(
+        { error: 'conflict', reason: 'Document update conflict.' },
+        HttpStatus.CONFLICT,
+      );
+    }
+    throw new ForbiddenException(
+      'forbidden',
+      'Attachment documents are only changed one file at a time',
+    );
   }
 
   /**

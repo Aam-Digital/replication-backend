@@ -1,4 +1,8 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  HttpStatus,
+} from '@nestjs/common';
 import { of, throwError } from 'rxjs';
 import { DocumentWriteService } from './document-write.service';
 import { UserInfo } from '../session/user-auth.dto';
@@ -130,6 +134,52 @@ it.each([
     expect(couchdb.put).not.toHaveBeenCalled();
   },
 );
+
+describe('updating a whole attachments doc', () => {
+  const existingDoc = {
+    _id: 'Child:1',
+    _rev: '1-a',
+    _attachments: { photo: { stub: true } },
+  };
+
+  it.each([
+    ['_rev in the body', { _id: 'Child:1', _rev: '1-a' }, undefined],
+    ['If-Match header', { _id: 'Child:1' }, '1-a'],
+  ])(
+    'refuses an overwrite with %s, which would drop all its files',
+    async (_rev, doc, ifMatch) => {
+      const { service, couchdb, audit } = makeService({ existingDoc });
+
+      await expect(
+        service.putDocument('app-attachments', 'Child:1', doc, user, ifMatch),
+      ).rejects.toThrow(ForbiddenException);
+      expect(couchdb.put).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers a write without rev with a conflict, like CouchDB does for a concurrent create', async () => {
+    const { service, couchdb } = makeService({ existingDoc });
+
+    await expect(
+      service.putDocument('app-attachments', 'Child:1', {}, user),
+    ).rejects.toMatchObject({
+      status: HttpStatus.CONFLICT,
+      response: { error: 'conflict' },
+    });
+    expect(couchdb.put).not.toHaveBeenCalled();
+  });
+
+  it('creates a doc that does not exist (yet or anymore)', async () => {
+    const { service, couchdb } = makeService();
+
+    await service.putDocument('app-attachments', 'Child:1', {}, user);
+
+    expect(couchdb.put).toHaveBeenCalledWith('app-attachments', {
+      _id: 'Child:1',
+    });
+  });
+});
 
 it.each([
   [
