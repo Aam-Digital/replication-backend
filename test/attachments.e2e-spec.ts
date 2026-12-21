@@ -67,7 +67,7 @@ describe('Attachment endpoints (e2e)', () => {
 
     const forwarded = ctx.couch.requestsFor(
       'PUT',
-      '/app-attachments/Child:1/photo',
+      '/app-attachments/Child%3A1/photo',
     );
     expect(forwarded).toHaveLength(1);
     // proxy replaces the user's credentials with the internal db user
