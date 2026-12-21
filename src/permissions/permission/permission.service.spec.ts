@@ -7,6 +7,14 @@ import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-do
 import { CouchdbService } from '../../couchdb/couchdb.service';
 import { of, Subject } from 'rxjs';
 
+/** an `_all_docs` row for `key` (with `include_docs`), as CouchDB answers with `entities` */
+function allDocsRowFrom(entities: DatabaseDocument[]) {
+  return (key: string) => {
+    const doc = entities.find((e) => e._id === key);
+    return doc ? { id: key, key, doc } : { key, error: 'not_found' };
+  };
+}
+
 describe('PermissionService', () => {
   let service: PermissionService;
   let mockRulesService: RulesService;
@@ -146,12 +154,7 @@ describe('PermissionService', () => {
       jest
         .spyOn(mockCouchDBService, 'post')
         .mockImplementation((_db, _path, body: any) =>
-          of({
-            rows: body.keys.map((key: string) => {
-              const doc = entities.find((e) => e._id === key);
-              return doc ? { id: key, key, doc } : { key, error: 'not_found' };
-            }),
-          }),
+          of({ rows: body.keys.map(allDocsRowFrom(entities)) }),
         );
     }
 

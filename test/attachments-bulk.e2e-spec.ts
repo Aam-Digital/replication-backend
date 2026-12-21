@@ -87,7 +87,9 @@ describe('Bulk endpoints on an attachments db (e2e)', () => {
         ).body.results.map((change: { id: string }) => change.id),
     ],
   ])('%s returns only docs whose entity the user may read', async (_, read) => {
-    expect((await read()).sort()).toEqual(readableIds);
+    const ids: string[] = await read();
+    ids.sort((a, b) => a.localeCompare(b));
+    expect(ids).toEqual(readableIds);
   });
 
   it('_bulk_docs writes only docs whose entity the user may create or update', async () => {

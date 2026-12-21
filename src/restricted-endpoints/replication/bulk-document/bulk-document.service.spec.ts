@@ -116,16 +116,13 @@ describe('BulkDocumentService', () => {
   } = {}) {
     jest
       .spyOn(mockCouchDBService, 'post')
-      .mockImplementation((db, path, body: any) =>
-        path === '_all_docs'
-          ? of(
-              allDocsResponse(
-                db === 'app-attachments' ? attachments : existing,
-                body.keys,
-              ),
-            )
-          : of(bulkDocsResponse(body, conflicts)),
-      );
+      .mockImplementation((db, path, body: any) => {
+        if (path !== '_all_docs') {
+          return of(bulkDocsResponse(body, conflicts));
+        }
+        const docs = db === 'app-attachments' ? attachments : existing;
+        return of(allDocsResponse(docs, body.keys));
+      });
   }
 
   function bulkDocsCalls() {

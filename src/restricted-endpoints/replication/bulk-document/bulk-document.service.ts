@@ -81,15 +81,19 @@ export class BulkDocumentService {
       user,
       db,
       (row: DocMetaInf) => (row.doc ? [row.doc] : []),
-      (row, can) =>
-        // rows without id are error entries for missing keys
-        // (e.g. {key, error: "not_found"}) and are passed through
-        !row.id ||
-        (this.documentFilter.isReplicable(row.id) &&
-          (row.doc ? row.doc._deleted || can('read', row.doc) : true))
-          ? row
-          : undefined,
+      (row, can) => (this.isPermittedAllDocsRow(row, can) ? row : undefined),
     );
+  }
+
+  private isPermittedAllDocsRow(row: DocMetaInf, can: PermissionCheck) {
+    if (!row.id) {
+      // error entry for a missing key (e.g. {key, error: "not_found"})
+      return true;
+    }
+    if (!this.documentFilter.isReplicable(row.id)) {
+      return false;
+    }
+    return !row.doc || !!row.doc._deleted || can('read', row.doc);
   }
 
   /**

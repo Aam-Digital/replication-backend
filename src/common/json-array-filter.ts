@@ -149,19 +149,23 @@ export class JsonArrayFilterTransform extends Transform {
         return;
 
       case 'items':
-        if (!this.assembler && token.name === 'endArray') {
-          const closeArray = () => {
-            this.push(']');
-            this.mode = 'members';
-          };
-          const pending = this.mapBatch();
-          return pending ? pending.then(closeArray) : closeArray();
-        }
-        return this.consumeValueToken(token, (item) => this.mapItem(item));
+        return this.processItemToken(token);
 
       case 'done':
         throw new Error(`Unexpected token "${token.name}" after JSON root`);
     }
+  }
+
+  private processItemToken(token: JsonToken): Promise<void> | void {
+    if (!this.assembler && token.name === 'endArray') {
+      const closeArray = () => {
+        this.push(']');
+        this.mode = 'members';
+      };
+      const pending = this.mapBatch();
+      return pending ? pending.then(closeArray) : closeArray();
+    }
+    return this.consumeValueToken(token, (item) => this.mapItem(item));
   }
 
   private mapItem(item: unknown): Promise<void> | void {

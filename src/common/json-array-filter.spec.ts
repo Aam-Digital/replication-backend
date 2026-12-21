@@ -6,6 +6,18 @@ import {
   jsonTokenParser,
 } from './json-array-filter';
 
+const dropMarked = (item: { id: string }) =>
+  item.id === 'drop' ? undefined : item;
+
+/** async batch mapper that records the ids of each batch and drops marked items */
+function recordingBatchMapper(batches: string[][]) {
+  return async (items: { id: string }[]) => {
+    batches.push(items.map(({ id }) => id));
+    await new Promise(setImmediate);
+    return items.map(dropMarked);
+  };
+}
+
 /**
  * Pipe `input` (optionally pre-chunked) through parser + filter transform
  * and return the re-serialized output string.
@@ -168,16 +180,10 @@ describe('JsonArrayFilterTransform', () => {
 
     it('maps items in batches of the given size, keeping their order', async () => {
       const batches: string[][] = [];
+      const mapBatch = recordingBatchMapper(batches);
       const output = await filterJson(input, {
         arrayField: 'rows',
-        mapItem: {
-          batchSize: 2,
-          mapBatch: async (items) => {
-            batches.push(items.map((item) => item.id));
-            await new Promise(setImmediate);
-            return items.map((item) => (item.id === 'drop' ? undefined : item));
-          },
-        },
+        mapItem: { batchSize: 2, mapBatch },
       });
 
       expect(batches).toEqual([['a', 'drop'], ['b', 'c'], ['drop']]);
