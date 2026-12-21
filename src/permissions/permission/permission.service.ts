@@ -179,7 +179,7 @@ export class PermissionService {
     if (isAttachmentsDb(db)) {
       // check permissions on the actual, full entity so that special condition rules can be applied
       documentForPermissionCheck = await firstValueFrom(
-        this.couchdbService.get(entityDbOf(db), documentToAccess._id!),
+        this.couchdbService.get(entityDbOf(db), documentToAccess._id),
       ).catch(() => undefined);
 
       // For attachment operations, allow if user has either create OR update permission
