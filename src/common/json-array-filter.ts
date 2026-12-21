@@ -19,15 +19,21 @@ const VALUE_START_TOKENS = new Set([
   'nullValue',
 ]);
 
+/**
+ * Filters/transforms the items of the target array: returns the (possibly
+ * transformed) item to include it in the output, or `undefined` to drop it.
+ *
+ * The batch form is for mapping that needs async lookups. Items are held back
+ * until their batch is mapped, which keeps their order and the back-pressure.
+ */
+export type ArrayItemMapper =
+  | ((item: any) => unknown)
+  | { batchSize: number; mapBatch: (items: any[]) => Promise<unknown[]> };
+
 export interface JsonArrayFilterOptions {
   /** name of the top-level array field whose items are filtered/transformed */
   arrayField: string;
-  /**
-   * Called for each item of the target array.
-   * Return the (possibly transformed) item to include it in the output,
-   * or `undefined` to drop it.
-   */
-  mapItem: (item: any) => unknown;
+  mapItem: ArrayItemMapper;
 }
 
 /**
@@ -66,6 +72,7 @@ export class JsonArrayFilterTransform extends Transform {
   private firstItem = true;
   private assembler?: Assembler;
   private valueDepth = 0;
+  private batch: unknown[] = [];
 
   constructor(private readonly options: JsonArrayFilterOptions) {
     super({ writableObjectMode: true, readableObjectMode: false });
@@ -73,8 +80,12 @@ export class JsonArrayFilterTransform extends Transform {
 
   _transform(token: JsonToken, _enc: string, callback: TransformCallback) {
     try {
-      this.processToken(token);
-      callback();
+      const pending = this.processToken(token);
+      if (pending) {
+        pending.then(() => callback(), callback);
+      } else {
+        callback();
+      }
     } catch (error) {
       callback(error as Error);
     }
@@ -90,7 +101,7 @@ export class JsonArrayFilterTransform extends Transform {
     callback();
   }
 
-  private processToken(token: JsonToken) {
+  private processToken(token: JsonToken): Promise<void> | void {
     switch (this.mode) {
       case 'init':
         if (token.name !== 'startObject') {
@@ -139,26 +150,54 @@ export class JsonArrayFilterTransform extends Transform {
 
       case 'items':
         if (!this.assembler && token.name === 'endArray') {
-          this.push(']');
-          this.mode = 'members';
-          return;
+          const closeArray = () => {
+            this.push(']');
+            this.mode = 'members';
+          };
+          const pending = this.mapBatch();
+          return pending ? pending.then(closeArray) : closeArray();
         }
-        this.consumeValueToken(token, (item) => {
-          const mapped = this.options.mapItem(item);
-          if (mapped !== undefined) {
-            if (!this.firstItem) {
-              this.push(',');
-            }
-            this.push(JSON.stringify(mapped));
-            this.firstItem = false;
-          }
-          this.mode = 'items';
-        });
-        return;
+        return this.consumeValueToken(token, (item) => this.mapItem(item));
 
       case 'done':
         throw new Error(`Unexpected token "${token.name}" after JSON root`);
     }
+  }
+
+  private mapItem(item: unknown): Promise<void> | void {
+    const mapper = this.options.mapItem;
+    if (typeof mapper === 'function') {
+      this.pushItem(mapper(item));
+      return;
+    }
+    this.batch.push(item);
+    if (this.batch.length >= mapper.batchSize) {
+      return this.mapBatch();
+    }
+  }
+
+  /** Map and push the items held back for the batch mapper, if any. */
+  private mapBatch(): Promise<void> | void {
+    const mapper = this.options.mapItem;
+    if (typeof mapper === 'function' || this.batch.length === 0) {
+      return;
+    }
+    const items = this.batch;
+    this.batch = [];
+    return mapper
+      .mapBatch(items)
+      .then((mapped) => mapped.forEach((item) => this.pushItem(item)));
+  }
+
+  private pushItem(mapped: unknown) {
+    if (mapped === undefined) {
+      return;
+    }
+    if (!this.firstItem) {
+      this.push(',');
+    }
+    this.push(JSON.stringify(mapped));
+    this.firstItem = false;
   }
 
   /**
@@ -167,8 +206,8 @@ export class JsonArrayFilterTransform extends Transform {
    */
   private consumeValueToken(
     token: JsonToken,
-    onComplete: (value: unknown) => void,
-  ) {
+    onComplete: (value: unknown) => Promise<void> | void,
+  ): Promise<void> | void {
     if (!this.assembler) {
       if (!VALUE_START_TOKENS.has(token.name)) {
         throw new Error(`Unexpected token "${token.name}", expected a value`);
@@ -187,7 +226,7 @@ export class JsonArrayFilterTransform extends Transform {
     if (this.valueDepth === 0) {
       const value = this.assembler.current;
       this.assembler = undefined;
-      onComplete(value);
+      return onComplete(value);
     }
   }
 

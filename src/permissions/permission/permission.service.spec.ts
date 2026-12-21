@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { PermissionService } from './permission.service';
+import { Action, PermissionService } from './permission.service';
 import { DocumentRule, RulesService } from '../rules/rules.service';
 import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
@@ -21,7 +21,7 @@ describe('PermissionService', () => {
       permissionsChanged$: permissionsChanged.asObservable(),
     } as any;
     mockCouchDBService = {
-      get: () => of({}),
+      post: () => of({ rows: [] }),
     } as any;
 
     const module: TestingModule = await Test.createTestingModule({
@@ -121,67 +121,11 @@ describe('PermissionService', () => {
     expect(result).toBe(false);
   });
 
-  it.each([
-    ['app-attachments', 'app'],
-    ['notes-attachments', 'notes'],
-  ])(
-    'should check permissions for %s on the entity from %s',
-    async (attachmentsDb, entityDb) => {
-      jest
-        .spyOn(mockRulesService, 'getRulesForUser')
-        .mockReturnValue([
-          { action: 'read', subject: 'Aser', conditions: { x: true } },
-        ]);
-
-      const allowedEntityDoc: DatabaseDocument = {
-        _id: 'Aser:someId',
-        _rev: 'someRev',
-        x: true,
-      };
-      jest
-        .spyOn(mockCouchDBService, 'get')
-        .mockReturnValue(of(allowedEntityDoc));
-
-      const attachmentDoc: DatabaseDocument = {
-        _id: 'Aser:someId',
-        _rev: 'attRev',
-      };
-
-      const result = await service.isAllowedTo(
-        'read',
-        attachmentDoc,
-        normalUser,
-        attachmentsDb,
-      );
-      expect(result).toBe(true);
-      expect(mockCouchDBService.get).toHaveBeenCalledWith(
-        entityDb,
-        attachmentDoc._id,
-      );
-
-      const deniedEntityDoc: DatabaseDocument = {
-        _id: 'Aser:someId',
-        _rev: 'someRev',
-        x: false,
-      };
-      jest
-        .spyOn(mockCouchDBService, 'get')
-        .mockReturnValue(of(deniedEntityDoc));
-      const result2 = await service.isAllowedTo(
-        'read',
-        attachmentDoc,
-        normalUser,
-        attachmentsDb,
-      );
-      expect(result2).toBe(false);
-    },
-  );
-
   it('should refuse to decide for a database name CouchDB would decode differently', async () => {
     jest
       .spyOn(mockRulesService, 'getRulesForUser')
       .mockReturnValue([{ action: 'read', subject: 'Aser' }]);
-    jest.spyOn(mockCouchDBService, 'get');
+    jest.spyOn(mockCouchDBService, 'post');
 
     await expect(
       service.isAllowedTo(
@@ -191,7 +135,142 @@ describe('PermissionService', () => {
         'app%2Dattachments',
       ),
     ).rejects.toThrow(BadRequestException);
-    expect(mockCouchDBService.get).not.toHaveBeenCalled();
+    expect(mockCouchDBService.post).not.toHaveBeenCalled();
+  });
+
+  describe('on an attachments db', () => {
+    const attachmentsDoc = (_id: string) => ({ _id, _rev: '1-a' });
+
+    /** `<db>/_all_docs` answers with `entities`, like CouchDB for `keys` with `include_docs`. */
+    function stubEntities(...entities: DatabaseDocument[]) {
+      jest
+        .spyOn(mockCouchDBService, 'post')
+        .mockImplementation((_db, _path, body: any) =>
+          of({
+            rows: body.keys.map((key: string) => {
+              const doc = entities.find((e) => e._id === key);
+              return doc ? { id: key, key, doc } : { key, error: 'not_found' };
+            }),
+          }),
+        );
+    }
+
+    it.each([
+      ['app-attachments', 'app'],
+      ['notes-attachments', 'notes'],
+    ])(
+      'should check the rules for %s on the entity from %s',
+      async (attachmentsDb, entityDb) => {
+        jest
+          .spyOn(mockRulesService, 'getRulesForUser')
+          .mockReturnValue([
+            { action: 'read', subject: 'Aser', conditions: { x: true } },
+          ]);
+        stubEntities({ _id: 'Aser:1', x: true }, { _id: 'Aser:2', x: false });
+
+        const can = await service.checkerFor(normalUser, attachmentsDb, [
+          attachmentsDoc('Aser:1'),
+          attachmentsDoc('Aser:2'),
+        ]);
+
+        expect(can('read', attachmentsDoc('Aser:1'))).toBe(true);
+        expect(can('read', attachmentsDoc('Aser:2'))).toBe(false);
+        expect(mockCouchDBService.post).toHaveBeenCalledTimes(1);
+        expect(mockCouchDBService.post).toHaveBeenCalledWith(
+          entityDb,
+          '_all_docs',
+          { keys: ['Aser:1', 'Aser:2'] },
+          { include_docs: true },
+        );
+      },
+    );
+
+    it.each<[Action, Action, boolean]>([
+      ['create', 'update', true],
+      ['update', 'create', true],
+      ['delete', 'update', true],
+      ['delete', 'delete', false],
+      ['read', 'update', false],
+    ])(
+      'should decide %s with %s permission for the entity: %s',
+      async (action, permittedAction, expected) => {
+        jest
+          .spyOn(mockRulesService, 'getRulesForUser')
+          .mockReturnValue([{ action: permittedAction, subject: 'Aser' }]);
+        stubEntities({ _id: 'Aser:1' });
+
+        expect(
+          await service.isAllowedTo(
+            action,
+            attachmentsDoc('Aser:1'),
+            normalUser,
+            'app-attachments',
+          ),
+        ).toBe(expected);
+      },
+    );
+
+    it('should deny docs whose entity does not exist', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      stubEntities();
+
+      expect(
+        await service.isAllowedTo(
+          'read',
+          attachmentsDoc('Aser:1'),
+          normalUser,
+          'app-attachments',
+        ),
+      ).toBe(false);
+    });
+
+    it('should map streamed items in batches with one lookup each', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'read', subject: 'Aser' }]);
+      stubEntities({ _id: 'Aser:1' });
+
+      const mapper = service.streamMapper(
+        normalUser,
+        'app-attachments',
+        (doc: DatabaseDocument) => [doc],
+        (doc, can) => can('read', doc),
+      );
+
+      if (typeof mapper === 'function') {
+        throw new Error('expected a batch mapper');
+      }
+      expect(mapper.batchSize).toBe(PermissionService.ENTITY_LOOKUP_BATCH_SIZE);
+      expect(
+        await mapper.mapBatch([
+          attachmentsDoc('Aser:1'),
+          attachmentsDoc('Aser:2'),
+        ]),
+      ).toEqual([true, false]);
+      expect(mockCouchDBService.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('should map streamed items of other dbs synchronously, without lookups', () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'read', subject: 'Aser' }]);
+      jest.spyOn(mockCouchDBService, 'post');
+
+      const mapper = service.streamMapper(
+        normalUser,
+        'app',
+        (doc: DatabaseDocument) => [doc],
+        (doc, can) => can('read', doc),
+      );
+
+      expect(typeof mapper).toBe('function');
+      const mapItem = mapper as (item: unknown) => unknown;
+      expect(mapItem({ _id: 'Aser:1' })).toBe(true);
+      expect(mapItem({ _id: 'Child:1' })).toBe(false);
+      expect(mockCouchDBService.post).not.toHaveBeenCalled();
+    });
   });
 
   describe('ability caching', () => {
@@ -262,34 +341,6 @@ describe('PermissionService', () => {
     });
   });
 
-  it('should return isAllowedTo to for app-attachment based "update" action for entity', async () => {
-    jest
-      .spyOn(mockRulesService, 'getRulesForUser')
-      .mockReturnValue([{ action: 'update', subject: 'Aser' }]);
-
-    const entityDoc: DatabaseDocument = {
-      _id: 'Aser:someId',
-      _rev: 'someRev',
-    };
-    jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(entityDoc));
-
-    const attachmentDoc: DatabaseDocument = {
-      _id: 'Aser:someId',
-      _rev: 'attRev',
-    };
-
-    const result = await service.isAllowedTo(
-      'create',
-      attachmentDoc,
-      normalUser,
-      'app-attachments',
-    );
-    expect(result).toBe(true);
-    expect(mockCouchDBService.get).toHaveBeenCalledWith(
-      'app',
-      attachmentDoc._id,
-    );
-  });
   describe('logical operators in conditions', () => {
     const childInCenter1: DatabaseDocument = {
       _id: 'Child:1',

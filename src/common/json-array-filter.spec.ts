@@ -158,4 +158,46 @@ describe('JsonArrayFilterTransform', () => {
   it('rejects on malformed JSON', async () => {
     await expect(filterJson('{"rows": [}', keepAll)).rejects.toThrow();
   });
+
+  describe('with a batch mapper', () => {
+    const input = JSON.stringify({
+      total_rows: 5,
+      rows: ['a', 'drop', 'b', 'c', 'drop'].map((id) => ({ id })),
+      bookmark: 'xyz',
+    });
+
+    it('maps items in batches of the given size, keeping their order', async () => {
+      const batches: string[][] = [];
+      const output = await filterJson(input, {
+        arrayField: 'rows',
+        mapItem: {
+          batchSize: 2,
+          mapBatch: async (items) => {
+            batches.push(items.map((item) => item.id));
+            await new Promise(setImmediate);
+            return items.map((item) => (item.id === 'drop' ? undefined : item));
+          },
+        },
+      });
+
+      expect(batches).toEqual([['a', 'drop'], ['b', 'c'], ['drop']]);
+      expect(JSON.parse(output)).toEqual({
+        total_rows: 5,
+        rows: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+        bookmark: 'xyz',
+      });
+    });
+
+    it('rejects when mapping a batch fails', async () => {
+      await expect(
+        filterJson(input, {
+          arrayField: 'rows',
+          mapItem: {
+            batchSize: 2,
+            mapBatch: () => Promise.reject(new Error('lookup failed')),
+          },
+        }),
+      ).rejects.toThrow('lookup failed');
+    });
+  });
 });

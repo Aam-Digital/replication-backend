@@ -12,9 +12,12 @@ import {
   DocError,
 } from './couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../session/user-auth.dto';
-import { PermissionService } from '../../../permissions/permission/permission.service';
+import {
+  PermissionCheck,
+  PermissionService,
+} from '../../../permissions/permission/permission.service';
 import { firstValueFrom } from 'rxjs';
-import { Ability } from '@casl/ability';
+import { ArrayItemMapper } from '../../../common/json-array-filter';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 import { AuditService } from '../../../audit/audit.service';
@@ -42,38 +45,30 @@ export class BulkDocumentService {
 
   /**
    * Per-item filter for single results of a `_bulk_get` response.
-   * Returns the result with non-permitted docs removed,
+   * Maps each result to the result with non-permitted docs removed,
    * or `undefined` if the whole result should be dropped.
    *
    * Used by the streaming `_bulk_get` endpoint.
    */
-  bulkGetResultMapper(
-    user: UserInfo,
-  ): (result: BulkGetResult) => BulkGetResult | undefined {
-    const ability = this.permissionService.getAbilityFor(user);
-    return (result) => {
-      if (!this.documentFilter.isReplicable(result.id)) {
-        return undefined;
-      }
-      const docs = result.docs.filter((doc) =>
-        this.isPermittedBulkGetDoc(doc, ability),
-      );
-      // Only return results where at least one document is left
-      if (docs.length === 0) {
-        return undefined;
-      }
-      return { id: result.id, docs };
-    };
-  }
-
-  private isPermittedBulkGetDoc(docResult: OkDoc | ErrorDoc, ability: Ability) {
-    if (docResult.hasOwnProperty('ok')) {
-      const document = (docResult as OkDoc).ok;
-      return document._deleted || ability.can('read', document);
-    } else {
-      // error - always return these
-      return true;
-    }
+  bulkGetResultMapper(user: UserInfo, db: string): ArrayItemMapper {
+    return this.permissionService.streamMapper(
+      user,
+      db,
+      (result: BulkGetResult) => result.docs.flatMap(okDocs),
+      (result, can) => {
+        if (!this.documentFilter.isReplicable(result.id)) {
+          return undefined;
+        }
+        const docs = result.docs.filter((doc) =>
+          okDocs(doc).every((ok) => ok._deleted || can('read', ok)),
+        );
+        // Only return results where at least one document is left
+        if (docs.length === 0) {
+          return undefined;
+        }
+        return { id: result.id, docs };
+      },
+    );
   }
 
   /**
@@ -81,14 +76,20 @@ export class BulkDocumentService {
    *
    * Used by the streaming `_all_docs` endpoint.
    */
-  allDocsRowFilter(user: UserInfo): (row: DocMetaInf) => boolean {
-    const ability = this.permissionService.getAbilityFor(user);
-    return (row) =>
-      // rows without id are error entries for missing keys
-      // (e.g. {key, error: "not_found"}) and are passed through
-      !row.id ||
-      (this.documentFilter.isReplicable(row.id) &&
-        (row.doc ? row.doc._deleted || ability.can('read', row.doc) : true));
+  allDocsRowMapper(user: UserInfo, db: string): ArrayItemMapper {
+    return this.permissionService.streamMapper(
+      user,
+      db,
+      (row: DocMetaInf) => (row.doc ? [row.doc] : []),
+      (row, can) =>
+        // rows without id are error entries for missing keys
+        // (e.g. {key, error: "not_found"}) and are passed through
+        !row.id ||
+        (this.documentFilter.isReplicable(row.id) &&
+          (row.doc ? row.doc._deleted || can('read', row.doc) : true))
+          ? row
+          : undefined,
+    );
   }
 
   /**
@@ -108,7 +109,8 @@ export class BulkDocumentService {
   ): Promise<BulkDocsResponse> {
     assertPlainDbName(db);
     const existingDocs = await this.fetchExistingDocs(request.docs, db);
-    const decisions = this.decideWrites(request, user, existingDocs, db);
+    const can = await this.permissionService.checkerFor(user, db, request.docs);
+    const decisions = this.decideWrites(request, user, existingDocs, db, can);
     const forwarded: BulkDocsRequest = {
       new_edits: request.new_edits,
       docs: request.docs.filter((_, i) => decisions[i] === 'forward'),
@@ -199,8 +201,8 @@ export class BulkDocumentService {
     user: UserInfo,
     existingDocs: Map<string, DatabaseDocument>,
     db: string,
+    can: PermissionCheck,
   ): WriteDecision[] {
-    const ability = this.permissionService.getAbilityFor(user);
     // see isAttachmentsDb: whole attachments docs are only deleted by the server
     const deletionsAllowed = !isAttachmentsDb(db);
     const deniedIds: string[] = [];
@@ -213,8 +215,7 @@ export class BulkDocumentService {
       const existingDoc = existingDocs.get(doc._id);
       const action = requiredAction(doc, existingDoc);
       const permitted =
-        (deletionsAllowed || !doc._deleted) &&
-        ability.can(action, existingDoc ?? doc);
+        (deletionsAllowed || !doc._deleted) && can(action, existingDoc ?? doc);
       if (permitted) {
         return 'forward';
       }
@@ -237,17 +238,28 @@ export class BulkDocumentService {
   }
 
   /**
-   * Per-doc permission filter for `_find` responses.
+   * The docs of a `_find` response the user may read.
    *
-   * Used by the streaming `_find` endpoint.
+   * Used by the streaming `_find` endpoint for each batch.
    */
-  findDocFilter(user: UserInfo): (doc: DatabaseDocument) => boolean {
-    const ability = this.permissionService.getAbilityFor(user);
-    return (doc) =>
-      !!doc._id &&
-      this.documentFilter.isReplicable(doc._id) &&
-      ability.can('read', doc);
+  async permittedFindDocs(
+    user: UserInfo,
+    db: string,
+    docs: DatabaseDocument[],
+  ): Promise<DatabaseDocument[]> {
+    const can = await this.permissionService.checkerFor(user, db, docs);
+    return docs.filter(
+      (doc) =>
+        !!doc._id &&
+        this.documentFilter.isReplicable(doc._id) &&
+        can('read', doc),
+    );
   }
+}
+
+/** The document of a successful `_bulk_get` result entry; errors have none. */
+function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
+  return 'ok' in docResult ? [docResult.ok] : [];
 }
 
 /**
