@@ -19,6 +19,7 @@ import { firstValueFrom } from 'rxjs';
 import { CombinedAuthGuard } from '../../../auth/guards/combined-auth/combined-auth.guard';
 import { User } from '../../../auth/user.decorator';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
+import { entityDbOf } from '../../../couchdb/attachment-cleanup.service';
 import {
   Action,
   PermissionService,
@@ -150,9 +151,7 @@ export class AttachmentController {
     db: string,
     docId: string,
   ) {
-    const doc = await firstValueFrom(
-      this.couchDB.get(db.replace(/-attachments$/, ''), docId),
-    );
+    const doc = await firstValueFrom(this.couchDB.get(entityDbOf(db), docId));
     const permitted = await this.permissions.isAllowedTo(action, doc, user, db);
 
     if (!permitted && user) {

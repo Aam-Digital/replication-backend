@@ -9,6 +9,11 @@ import { $and, $nor, $not, $or, and, nor, not, or } from '@ucast/mongo2js';
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { CouchdbService } from '../../couchdb/couchdb.service';
+import {
+  assertPlainDbName,
+  entityDbOf,
+  isAttachmentsDb,
+} from '../../couchdb/attachment-cleanup.service';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { DocumentRule, RulesService } from '../rules/rules.service';
@@ -165,15 +170,16 @@ export class PermissionService {
     user: UserInfo,
     db: string,
   ): Promise<boolean> {
+    assertPlainDbName(db);
     const userAbility = this.getAbilityFor(user);
 
     let documentForPermissionCheck: DatabaseDocument | undefined =
       documentToAccess;
 
-    if (db === 'app-attachments') {
+    if (isAttachmentsDb(db)) {
       // check permissions on the actual, full entity so that special condition rules can be applied
       documentForPermissionCheck = await firstValueFrom(
-        this.couchdbService.get('app', documentToAccess._id!),
+        this.couchdbService.get(entityDbOf(db), documentToAccess._id!),
       ).catch(() => undefined);
 
       // For attachment operations, allow if user has either create OR update permission
