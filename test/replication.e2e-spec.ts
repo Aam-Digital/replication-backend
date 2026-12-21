@@ -113,6 +113,35 @@ describe('Replication endpoints (e2e)', () => {
       expect(res.body.lostPermissions).toEqual([]);
     });
 
+    it('rejects invalid credentials instead of answering as anonymous user', async () => {
+      await request(ctx.app.getHttpServer())
+        .get('/app/_changes')
+        .set(...basicAuth('user', 'wrong-pw'))
+        .expect(401);
+      await request(ctx.app.getHttpServer())
+        .get('/app/_changes')
+        .set('Authorization', 'Bearer invalid-token')
+        .expect(401);
+
+      const invalidCookie = await request(ctx.app.getHttpServer())
+        .get('/app/_changes')
+        .set('Cookie', 'access_token=invalid-token')
+        .expect(401);
+      // the httpOnly cookie is cleared, so the client can continue anonymously
+      expect(invalidCookie.headers['set-cookie']?.[0]).toMatch(
+        /^access_token=;.*Expires=Thu, 01 Jan 1970/,
+      );
+    });
+
+    it('does not report lost permissions to anonymous users', async () => {
+      const res = await request(ctx.app.getHttpServer())
+        .get('/app/_changes')
+        .expect(200);
+      const ids = res.body.results.map((r: { id: string }) => r.id);
+      expect(ids).not.toContain('Child:1');
+      expect(res.body.lostPermissions).toEqual([]);
+    });
+
     it('reports an upstream failure as an error status, not as an empty success', async () => {
       ctx.couch.truncateNextChanges = true;
 

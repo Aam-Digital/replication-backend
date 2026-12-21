@@ -177,6 +177,28 @@ describe('ChangesController', () => {
     ).resolves.toBeDefined();
   });
 
+  it('should not report lostPermissions to an anonymous request', async () => {
+    // an anonymous client has no local data to clean up - and a client whose
+    // credentials were not recognized must never be told to purge its data
+    getRulesSpy.mockReturnValue([]);
+
+    const res = await runChanges('some-db', undefined as unknown as UserInfo);
+
+    expect(res.lostPermissions).toEqual([]);
+  });
+
+  it('should still report lostPermissions to an authenticated user', async () => {
+    getRulesSpy.mockReturnValue([]);
+
+    const res = await runChanges('some-db', user);
+
+    expect(res.lostPermissions).toEqual([
+      schoolDoc._id,
+      privateSchoolDoc._id,
+      childDoc._id,
+    ]);
+  });
+
   it('should forward params', async () => {
     const params = { since: 'now', feed: 'continuous', limit: 500 };
     await runChanges('some-db', user, params);
