@@ -56,9 +56,7 @@ export class DocumentWriteService {
       this.assertNoAttachmentsDocDeletion(db);
     }
 
-    const existingDoc = await firstValueFrom(
-      this.couchdbService.get(db, docId),
-    ).catch(() => undefined); // Doc does not exist
+    const existingDoc = await this.getExistingDoc(db, docId);
 
     // Deep-clone the before-state NOW: applyPermissions mutates existingDoc in
     // place into the final doc, which would otherwise corrupt the audit diff.
@@ -166,6 +164,27 @@ export class DocumentWriteService {
     );
     await this.attachmentCleanupService.cleanupForDeletedDocs(db, [docId]);
     return result;
+  }
+
+  /**
+   * The current doc, or `undefined` if there is none. Any other failure is passed on:
+   * treating it as a missing doc would skip the checks for updating an existing one.
+   */
+  private async getExistingDoc(
+    db: string,
+    docId: string,
+  ): Promise<DatabaseDocument | undefined> {
+    try {
+      return await firstValueFrom(this.couchdbService.get(db, docId));
+    } catch (error) {
+      if (
+        error instanceof HttpException &&
+        error.getStatus() === HttpStatus.NOT_FOUND
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   /** see {@link isAttachmentsDb} */

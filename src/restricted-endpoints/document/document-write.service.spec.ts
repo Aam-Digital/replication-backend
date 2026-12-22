@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ForbiddenException,
   HttpStatus,
+  NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { of, throwError } from 'rxjs';
 import { DocumentWriteService } from './document-write.service';
@@ -21,7 +23,7 @@ function makeService(opts?: { existingDoc?: any; ability?: DocumentAbility }) {
       .mockReturnValue(
         opts?.existingDoc
           ? of(opts.existingDoc)
-          : throwError(() => new Error('not found')),
+          : throwError(() => new NotFoundException()),
       ),
     put: jest.fn().mockReturnValue(of({ ok: true, id: 'x', rev: '2-new' })),
     delete: jest.fn().mockReturnValue(of({ ok: true, id: 'x', rev: '2-del' })),
@@ -167,6 +169,23 @@ describe('updating a whole attachments doc', () => {
       status: HttpStatus.CONFLICT,
       response: { error: 'conflict' },
     });
+    expect(couchdb.put).not.toHaveBeenCalled();
+  });
+
+  it('fails instead of overwriting the doc if looking it up fails', async () => {
+    const { service, couchdb } = makeService({ existingDoc });
+    couchdb.get.mockReturnValue(
+      throwError(() => new ServiceUnavailableException()),
+    );
+
+    await expect(
+      service.putDocument(
+        'app-attachments',
+        'Child:1',
+        { _id: 'Child:1', _rev: '1-a' },
+        user,
+      ),
+    ).rejects.toThrow(ServiceUnavailableException);
     expect(couchdb.put).not.toHaveBeenCalled();
   });
 
