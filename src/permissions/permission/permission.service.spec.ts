@@ -276,6 +276,60 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('on design documents', () => {
+    const designDoc: DatabaseDocument = { _id: '_design/search', _rev: '1-a' };
+    const rules: Record<string, DocumentRule[]> = {
+      'write on all': [
+        { action: ['read', 'create', 'update', 'delete'], subject: 'all' },
+      ],
+      'manage on _design': [{ action: 'manage', subject: '_design' }],
+    };
+
+    describe.each(['app', 'app-attachments'])('in %s', (db) => {
+      it.each<[Action, string, boolean]>([
+        ['create', 'write on all', false],
+        ['update', 'write on all', false],
+        ['delete', 'write on all', false],
+        ['read', 'write on all', true],
+        ['create', 'manage on _design', true],
+        ['update', 'manage on _design', true],
+        ['delete', 'manage on _design', true],
+        ['read', 'manage on _design', false],
+      ])(
+        'should decide %s with permission to %s: %s',
+        async (action, permission, expected) => {
+          jest
+            .spyOn(mockRulesService, 'getRulesForUser')
+            .mockReturnValue(rules[permission]);
+          jest
+            .spyOn(mockCouchDBService, 'post')
+            .mockReturnValue(
+              of({ rows: [allDocsRowFrom([designDoc])(designDoc._id!)] }),
+            );
+
+          expect(
+            await service.isAllowedTo(action, designDoc, normalUser, db),
+          ).toBe(expected);
+        },
+      );
+    });
+
+    it('should allow writes in an attachments db without a doc of that id in the entity db', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue(rules['manage on _design']);
+
+      expect(
+        await service.isAllowedTo(
+          'create',
+          designDoc,
+          normalUser,
+          'app-attachments',
+        ),
+      ).toBe(true);
+    });
+  });
+
   describe('ability caching', () => {
     it('should reuse the cached ability for repeated calls with the same user', () => {
       const getRulesSpy = jest

@@ -101,8 +101,8 @@ export class DesignDocumentController {
 
   /**
    * Create or update a design document in CouchDB.
-   * Design documents define views/indexes and are functional metadata,
-   * so any authenticated user is allowed to create/update them.
+   * This needs `manage` permission for `_design`, the same rule as in
+   * {@link PermissionService.checkerFor}.
    * @param db database name
    * @param designName design document name (without `_design/` prefix)
    * @param document the design document body

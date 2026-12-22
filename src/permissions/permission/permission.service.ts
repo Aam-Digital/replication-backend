@@ -96,6 +96,10 @@ export function detectDocumentType(subject: DatabaseDocument): string {
   return subject._id.split(':')[0];
 }
 
+function isDesignDocWrite(action: Action, doc: DatabaseDocument): boolean {
+  return action !== 'read' && !!doc._id?.startsWith('_design/');
+}
+
 /**
  * Service that creates ability objects which can be used to check permissions.
  *
@@ -193,6 +197,8 @@ export class PermissionService {
    * entity does not exist is denied. Any write to it is allowed with either `create`
    * or `update` permission for the entity, as it changes a field of the entity;
    * `read` is more sensitive and checked strictly.
+   *
+   * In every db, any write to a design doc needs `manage` permission for `_design`.
    */
   async checkerFor(
     user: UserInfo,
@@ -207,6 +213,9 @@ export class PermissionService {
     const ability = this.getAbilityFor(user);
     const entities = await this.fetchEntities(entityDbOf(db), docs);
     return (action, doc) => {
+      if (isDesignDocWrite(action, doc)) {
+        return ability.can('manage', '_design');
+      }
       const entity = entities.get(doc._id!);
       if (!entity) {
         return false;
@@ -229,7 +238,10 @@ export class PermissionService {
       return undefined;
     }
     const ability = this.getAbilityFor(user);
-    return (action, doc) => ability.can(action, doc);
+    return (action, doc) =>
+      isDesignDocWrite(action, doc)
+        ? ability.can('manage', '_design')
+        : ability.can(action, doc);
   }
 
   /**
