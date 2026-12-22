@@ -1,5 +1,7 @@
 import {
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -54,9 +56,7 @@ export class DocumentWriteService {
       this.assertNoAttachmentsDocDeletion(db);
     }
 
-    const existingDoc = await firstValueFrom(
-      this.couchdbService.get(db, docId),
-    ).catch(() => undefined); // Doc does not exist
+    const existingDoc = await this.getExistingDoc(db, docId);
 
     // Deep-clone the before-state NOW: applyPermissions mutates existingDoc in
     // place into the final doc, which would otherwise corrupt the audit diff.
@@ -99,6 +99,9 @@ export class DocumentWriteService {
       ))
     ) {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
+    }
+    if (isAttachmentsDb(db)) {
+      this.refuseAttachmentsDocUpdate(document, ifMatch);
     }
 
     const finalDoc = this.applyPermissions(
@@ -163,6 +166,27 @@ export class DocumentWriteService {
     return result;
   }
 
+  /**
+   * The current doc, or `undefined` if there is none. Any other failure is passed on:
+   * treating it as a missing doc would skip the checks for updating an existing one.
+   */
+  private async getExistingDoc(
+    db: string,
+    docId: string,
+  ): Promise<DatabaseDocument | undefined> {
+    try {
+      return await firstValueFrom(this.couchdbService.get(db, docId));
+    } catch (error) {
+      if (
+        error instanceof HttpException &&
+        error.getStatus() === HttpStatus.NOT_FOUND
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
   /** see {@link isAttachmentsDb} */
   private assertNoAttachmentsDocDeletion(db: string): void {
     if (isAttachmentsDb(db)) {
@@ -171,6 +195,28 @@ export class DocumentWriteService {
         'Attachment documents are deleted together with their entity',
       );
     }
+  }
+
+  /**
+   * An existing attachments doc is only changed one file at a time (see {@link isAttachmentsDb}).
+   *
+   * A write without rev is what CouchDB answers with a conflict, e.g. a client's create
+   * racing another one, so it gets the same answer here.
+   */
+  private refuseAttachmentsDocUpdate(
+    document: DatabaseDocument,
+    ifMatch?: string,
+  ): never {
+    if (!document._rev && !ifMatch) {
+      throw new HttpException(
+        { error: 'conflict', reason: 'Document update conflict.' },
+        HttpStatus.CONFLICT,
+      );
+    }
+    throw new ForbiddenException(
+      'forbidden',
+      'Attachment documents are only changed one file at a time',
+    );
   }
 
   /**

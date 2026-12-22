@@ -1,6 +1,6 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { of } from 'rxjs';
+import { EMPTY, of } from 'rxjs';
 import { Readable, Writable } from 'stream';
 import { authGuardMockProviders } from '../../auth/auth-guard-mock.providers';
 import { CouchdbService } from '../../couchdb/couchdb.service';
@@ -91,15 +91,17 @@ describe('DesignDocumentController', () => {
     mockCouchDBService = {
       get: () => of({}),
       getStream: jest.fn(),
+      post: jest.fn(),
       put: () => of({}),
     } as any;
     jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(designDoc));
     jest.spyOn(mockCouchDBService, 'put').mockReturnValue(of(SUCCESS_RESPONSE));
 
-    mockPermissionService = {
-      getAbilityFor: () => undefined,
-      isAllowedTo: jest.fn(async () => true),
-    } as any;
+    // the real checks, with the ability each test sets via `getAbilityFor`
+    mockPermissionService = new PermissionService(
+      { getRulesForUser: () => [], permissionsChanged$: EMPTY } as any,
+      mockCouchDBService,
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [DesignDocumentController],
@@ -205,7 +207,7 @@ describe('DesignDocumentController', () => {
 
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { key: '"Alice"' },
       );
       expect(body()).toEqual(viewResult);
@@ -297,7 +299,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.getStream).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { limit: '2', skip: '1' },
       );
     });
@@ -353,7 +355,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.getStream).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { limit: '0', include_docs: 'true' },
       );
       // include_docs filtering still applies to the streamed result
@@ -424,7 +426,7 @@ describe('DesignDocumentController', () => {
 
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 5, limit: 10 }, // remaining(2) * INTERNAL_LIMIT_MULTIPLIER(5)
       );
       const result = body();
@@ -461,7 +463,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 0, limit: 10 },
       );
       const result = body();
@@ -501,13 +503,13 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         1,
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 0, limit: 10 },
       );
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         2,
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 10, limit: 10 },
       );
       const result = body();
@@ -545,5 +547,78 @@ describe('DesignDocumentController', () => {
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:OnlyOne']);
       expect(result.offset).toBe(0);
     });
+  });
+
+  describe('queryView on an attachments db', () => {
+    const view = {
+      total_rows: 3,
+      offset: 0,
+      rows: ['Child:1', 'Child:2', 'Child:3'].map((id) => ({
+        id,
+        key: id,
+        value: null,
+        doc: { _id: id, _attachments: { photo: { stub: true } } },
+      })),
+    };
+
+    beforeEach(() => {
+      mockPermissionService.getAbilityFor = jest.fn(() =>
+        createDocumentAbility(
+          [
+            { action: 'read', subject: 'Child' },
+            {
+              action: 'read',
+              subject: 'Child',
+              inverted: true,
+              conditions: { private: true },
+            },
+          ],
+          { detectSubjectType: detectDocumentType },
+        ),
+      );
+      // Child:3 has no entity
+      jest.spyOn(mockCouchDBService, 'post').mockReturnValue(
+        of({
+          rows: [
+            { id: 'Child:1', doc: { _id: 'Child:1', private: false } },
+            { id: 'Child:2', doc: { _id: 'Child:2', private: true } },
+            { key: 'Child:3', error: 'not_found' },
+          ],
+        }),
+      );
+      jest
+        .spyOn(mockCouchDBService, 'getStream')
+        .mockResolvedValue(asStream(view));
+      jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(view));
+    });
+
+    it.each([
+      ['unbounded', { include_docs: 'true' }],
+      ['paginated', { include_docs: 'true', limit: '10' }],
+    ])(
+      'checks the rules on the entities (%s)',
+      async (_variant, queryParams) => {
+        const { res, body } = createMockResponse();
+
+        await controller.queryView(
+          'app-attachments',
+          'search_index',
+          'by_name',
+          requestingUser,
+          queryParams,
+          res,
+        );
+
+        expect(body().rows.map((r: { id: string }) => r.id)).toEqual([
+          'Child:1',
+        ]);
+        expect(mockCouchDBService.post).toHaveBeenCalledWith(
+          'app',
+          '_all_docs',
+          { keys: ['Child:1', 'Child:2', 'Child:3'] },
+          { include_docs: true },
+        );
+      },
+    );
   });
 });

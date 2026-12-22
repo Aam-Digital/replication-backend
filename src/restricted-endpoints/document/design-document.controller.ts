@@ -18,8 +18,11 @@ import { User } from '../../auth/user.decorator';
 import { ClientDisconnectedError } from '../../common/client-disconnected.error';
 import { JsonArrayResponseStream } from '../../common/json-array-response-stream';
 import { streamFilteredJsonArray } from '../../common/stream-filtered-json-array';
-import { CouchdbService } from '../../couchdb/couchdb.service';
-import { PermissionService } from '../../permissions/permission/permission.service';
+import { CouchdbPath, CouchdbService } from '../../couchdb/couchdb.service';
+import {
+  PermissionCheck,
+  PermissionService,
+} from '../../permissions/permission/permission.service';
 import {
   INTERNAL_LIMIT_MULTIPLIER,
   MAX_INTERNAL_LIMIT,
@@ -153,11 +156,10 @@ export class DesignDocumentController {
     @Query() queryParams: ViewQueryParams,
     @Res() res: Response,
   ): Promise<void> {
-    const viewPath = `_design/${designName}/_view/${viewName}`;
+    const viewPath: CouchdbPath = [`_design/${designName}`, '_view', viewName];
     const includeDocs =
       queryParams.include_docs === 'true' || queryParams.include_docs === true;
     const limit = this.parseInt(queryParams.limit, 1);
-    const rowFilter = this.viewRowFilter(user);
 
     if (!includeDocs || limit === undefined) {
       const source = await this.couchdbService.getStream(
@@ -168,8 +170,13 @@ export class DesignDocumentController {
       await streamFilteredJsonArray(
         source,
         'rows',
-        (row: ViewResponseRow) =>
-          !includeDocs || rowFilter(row) ? row : undefined,
+        this.permissionService.streamMapper(
+          user,
+          db,
+          (row: ViewResponseRow) => (row?.doc ? [row.doc] : []),
+          (row, can) =>
+            !includeDocs || isPermittedRow(row, can) ? row : undefined,
+        ),
         res,
       );
       return;
@@ -184,7 +191,7 @@ export class DesignDocumentController {
         queryParams,
         skip,
         limit,
-        rowFilter,
+        (rows) => this.viewRowFilter(user, db, rows),
         stream,
       );
       await stream.finish(total_rows, offset);
@@ -219,11 +226,13 @@ export class DesignDocumentController {
    */
   private async streamPermittedViewRows(
     db: string,
-    viewPath: string,
+    viewPath: CouchdbPath,
     queryParams: ViewQueryParams,
     skip: number,
     limit: number,
-    isPermitted: (row: ViewResponseRow) => boolean,
+    rowFilterFor: (
+      rows: ViewResponseRow[],
+    ) => Promise<(row: ViewResponseRow) => boolean>,
     stream: ViewResponseStream,
   ): Promise<{ total_rows: number; offset: number }> {
     const baseParams: ViewQueryParams = { ...queryParams };
@@ -258,6 +267,7 @@ export class DesignDocumentController {
       }
 
       const rows = response.rows;
+      const isPermitted = await rowFilterFor(rows);
       let permittedInBatch = 0;
       let cutoffIndex = -1;
       for (let i = 0; i < rows.length; i++) {
@@ -294,9 +304,17 @@ export class DesignDocumentController {
     };
   }
 
-  private viewRowFilter(user: UserInfo): (row: ViewResponseRow) => boolean {
-    const ability = this.permissionService.getAbilityFor(user);
-    return (row) => !!row?.doc && ability.can('read', row.doc);
+  private async viewRowFilter(
+    user: UserInfo,
+    db: string,
+    rows: ViewResponseRow[],
+  ): Promise<(row: ViewResponseRow) => boolean> {
+    const can = await this.permissionService.checkerFor(
+      user,
+      db,
+      rows.flatMap((row) => (row?.doc ? [row.doc] : [])),
+    );
+    return (row) => isPermittedRow(row, can);
   }
 
   private parseInt(value: unknown, min = 0): number | undefined {
@@ -304,4 +322,8 @@ export class DesignDocumentController {
     const parsed = Number(value);
     return Number.isInteger(parsed) && parsed >= min ? parsed : undefined;
   }
+}
+
+function isPermittedRow(row: ViewResponseRow, can: PermissionCheck): boolean {
+  return !!row?.doc && can('read', row.doc);
 }

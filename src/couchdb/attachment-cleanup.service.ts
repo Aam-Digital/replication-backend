@@ -12,23 +12,35 @@ import {
  * Whether `db` holds the files of the entities of another database (`<db>-attachments`).
  *
  * A whole document there is only ever deleted by this server, together with its
- * entity (see {@link AttachmentCleanupService}). Clients may remove single files, but
- * not the whole document: deleting it while its entity still exists would destroy all
+ * entity (see {@link AttachmentCleanupService}). Clients may create it and add or remove
+ * single files, but not delete or overwrite the whole document: either would destroy all
  * files of a record that itself was not changed at all.
  */
 export function isAttachmentsDb(db: string): boolean {
   return db.endsWith('-attachments');
 }
 
+/** The database holding the entities whose files are stored in `attachmentsDb`. */
+export function entityDbOf(attachmentsDb: string): string {
+  return attachmentsDb.replace(/-attachments$/, '');
+}
+
 /**
- * Reject a percent-encoded database name before {@link isAttachmentsDb} checks it.
+ * CouchDB's rule for database names (plus `_` system databases), without `/`:
+ * a name CouchDB reads exactly as this server does.
+ */
+const PLAIN_DB_NAME = /^_?[a-z][a-z0-9_$()+-]*$/;
+
+/**
+ * Reject a database name that CouchDB could read differently than this server does,
+ * before {@link isAttachmentsDb} or a permission check relies on it.
  *
  * The route param is decoded once and then forwarded to CouchDB as is, which decodes
  * it again: `app%2Dattachments` would pass the check but reach `app-attachments`.
- * A real CouchDB database name never contains `%`.
+ * A decoded `/` would add a path segment, and CouchDB ignores empty ones.
  */
 export function assertPlainDbName(db: string): void {
-  if (db.includes('%')) {
+  if (!PLAIN_DB_NAME.test(db)) {
     throw new BadRequestException(
       'illegal_database_name',
       'Invalid database name',

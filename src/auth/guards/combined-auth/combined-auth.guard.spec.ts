@@ -5,6 +5,7 @@ import { UserInfo } from '../../../restricted-endpoints/session/user-auth.dto';
 import { BasicAuthGuard } from '../basic-auth/basic-auth.guard';
 import { JwtBearerGuard } from '../jwt-bearer/jwt-bearer.guard';
 import { JwtCookieGuard } from '../jwt-cookie/jwt-cookie.guard';
+import { TOKEN_KEY } from '../../cookie/cookie.service';
 import { CombinedAuthGuard } from './combined-auth.guard';
 
 jest.mock('@sentry/node', () => ({
@@ -31,6 +32,7 @@ describe('CombinedAuthGuard', () => {
   } as any;
 
   beforeEach(() => {
+    jest.restoreAllMocks();
     guard = new CombinedAuthGuard(
       basicAuthGuard,
       jwtCookieGuard,
@@ -45,6 +47,86 @@ describe('CombinedAuthGuard', () => {
 
   it('[GUARD] should not throw error if user is not logged in', () => {
     return expect(guard.canActivate(mockContext)).resolves.toBe(true);
+  });
+
+  /** an ExecutionContext for the given request (and a mocked response) */
+  function contextFor(req: object) {
+    const res = { clearCookie: jest.fn() };
+    const context: ExecutionContext = {
+      getHandler: () => undefined,
+      getClass: () => undefined,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as any;
+    return { context, res };
+  }
+
+  it('[GUARD] should pass a request without credentials as anonymous user', async () => {
+    const req: any = { headers: {}, cookies: {}, user: 'stale' };
+
+    await expect(guard.canActivate(contextFor(req).context)).resolves.toBe(
+      true,
+    );
+    expect(req.user).toBeUndefined();
+  });
+
+  it('[GUARD] should treat the empty cookie left by a logout as no credentials', async () => {
+    const req: any = { headers: {}, cookies: { [TOKEN_KEY]: '' } };
+
+    await expect(guard.canActivate(contextFor(req).context)).resolves.toBe(
+      true,
+    );
+    expect(req.user).toBeUndefined();
+  });
+
+  it('[GUARD] should reject an invalid (e.g. expired) Bearer token instead of treating the request as anonymous', async () => {
+    const req = { headers: { authorization: 'Bearer expired.jwt.token' } };
+
+    await expect(guard.canActivate(contextFor(req).context)).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('[GUARD] should reject invalid Basic credentials instead of treating the request as anonymous', async () => {
+    const req = {
+      headers: {
+        authorization: 'Basic ' + Buffer.from('user:wrong').toString('base64'),
+      },
+    };
+
+    await expect(guard.canActivate(contextFor(req).context)).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('[GUARD] should reject an invalid auth cookie and clear it', async () => {
+    const req = { headers: {}, cookies: { [TOKEN_KEY]: 'invalid-jwt' } };
+    const { context, res } = contextFor(req);
+
+    await expect(guard.canActivate(context)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    expect(res.clearCookie).toHaveBeenCalledWith(TOKEN_KEY, {
+      httpOnly: true,
+    });
+  });
+
+  it('[GUARD] should authenticate with a valid Bearer token even if another credential is invalid', async () => {
+    const user = new UserInfo('user-id', 'testUser', []);
+    jest
+      .spyOn(jwtBearerGuard, 'canActivate')
+      .mockImplementation((context: ExecutionContext) => {
+        context.switchToHttp().getRequest().user = user;
+        return Promise.resolve(true);
+      });
+    const req: any = {
+      headers: { authorization: 'Bearer valid.jwt.token' },
+      cookies: { [TOKEN_KEY]: 'invalid-jwt' },
+    };
+    const { context, res } = contextFor(req);
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+    expect(req.user).toBe(user);
+    expect(res.clearCookie).not.toHaveBeenCalled();
   });
 
   it('[GUARD] should throw unauthorized exception if login is required', () => {

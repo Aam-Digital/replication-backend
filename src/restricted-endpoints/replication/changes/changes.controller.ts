@@ -11,12 +11,12 @@ import { Response } from 'express';
 import { omit } from 'lodash';
 import { ClientDisconnectedError } from '../../../common/client-disconnected.error';
 import { JsonArrayResponseStream } from '../../../common/json-array-response-stream';
-import { firstValueFrom, map } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { CombinedAuthGuard } from '../../../auth/guards/combined-auth/combined-auth.guard';
 import { User } from '../../../auth/user.decorator';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
 import {
-  DocumentAbility,
+  PermissionCheck,
   PermissionService,
 } from '../../../permissions/permission/permission.service';
 import { UserInfo } from '../../session/user-auth.dto';
@@ -186,7 +186,6 @@ export class ChangesController {
     stream: ChangesResponseStream,
     deadline: number,
   ): Promise<ChangesSummary> {
-    const ability = this.permissionService.getAbilityFor(user);
     const progress: ChangesProgress = {
       lastSeq: '',
       pending: 0,
@@ -199,15 +198,19 @@ export class ChangesController {
     do {
       const batch = await this.getPermittedChanges(
         db,
+        user,
         { ...params, since },
-        ability,
         (params?.limit ?? Infinity) - stream.docsWritten,
       );
       await stream.writeResults(batch.results);
 
       progress.iterations++;
       progress.totalFetched += batch._totalFetchedFromCouch ?? 0;
-      progress.lostPermissions.push(...(batch.lostPermissions ?? []));
+      if (user) {
+        // never for anonymous requests: they have no local data to clean up, and a client
+        // whose credentials were not recognized must not purge everything it may not read publicly
+        progress.lostPermissions.push(...(batch.lostPermissions ?? []));
+      }
       progress.lastSeq = batch.last_seq;
       progress.pending = batch.pending;
       since = batch.last_seq;
@@ -295,10 +298,10 @@ export class ChangesController {
     }
   }
 
-  private getPermittedChanges(
+  private async getPermittedChanges(
     db: string,
+    user: UserInfo,
     params: ChangesParams,
-    ability: DocumentAbility,
     limit: number = Infinity,
   ): Promise<InternalChangesResponse> {
     // Fetch more from CouchDB than needed, since permission filtering will
@@ -310,32 +313,31 @@ export class ChangesController {
       MAX_INTERNAL_LIMIT,
     );
 
-    return firstValueFrom(
-      this.couchdbService
-        .get<ChangesResponse>(db, '_changes', {
-          ...params,
-          limit: internalLimit,
-          include_docs: true,
-        })
-        .pipe(
-          map((res) => {
-            const totalFetched = res.results?.length ?? 0;
-            const filtered: InternalChangesResponse = this.filterChanges(
-              res,
-              ability,
-              limit,
-            );
-            // Attach metadata for logging (not sent to client — stripped by JSON serialization)
-            filtered._totalFetchedFromCouch = totalFetched;
-            return filtered;
-          }),
-        ),
+    const res = await firstValueFrom(
+      this.couchdbService.get<ChangesResponse>(db, '_changes', {
+        ...params,
+        limit: internalLimit,
+        include_docs: true,
+      }),
     );
+    const can = await this.permissionService.checkerFor(
+      user,
+      db,
+      res.results.flatMap((change) => (change.doc ? [change.doc] : [])),
+    );
+    const filtered: InternalChangesResponse = this.filterChanges(
+      res,
+      can,
+      limit,
+    );
+    // Attach metadata for logging (not sent to client — stripped by JSON serialization)
+    filtered._totalFetchedFromCouch = res.results?.length ?? 0;
+    return filtered;
   }
 
   private filterChanges(
     changes: ChangesResponse,
-    ability: DocumentAbility,
+    can: PermissionCheck,
     limit: number = Infinity,
   ): ChangesResponse {
     const permitted: ChangeResult[] = [];
@@ -351,7 +353,7 @@ export class ChangesController {
         continue;
       }
 
-      if (this.isPermitted(change, ability)) {
+      if (this.isPermitted(change, can)) {
         if (permitted.length >= limit) {
           // This permitted result exceeds the limit - stop here
           unprocessedCount = changes.results.length - i;
@@ -376,13 +378,13 @@ export class ChangesController {
     };
   }
 
-  private isPermitted(change: ChangeResult, ability: DocumentAbility): boolean {
+  private isPermitted(change: ChangeResult, can: PermissionCheck): boolean {
     if (!change.doc) {
       return !!change.deleted; // tombstone with null doc
     }
     // clean tombstones carry no data, so they can be forwarded to anyone,
     // letting PouchDB delete the doc locally
-    return this.isCleanTombstone(change.doc) || ability.can('read', change.doc);
+    return this.isCleanTombstone(change.doc) || can('read', change.doc);
   }
 
   private isCleanTombstone(doc: DatabaseDocument): boolean {

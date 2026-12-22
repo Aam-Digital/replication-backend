@@ -177,6 +177,28 @@ describe('ChangesController', () => {
     ).resolves.toBeDefined();
   });
 
+  it('should not report lostPermissions to an anonymous request', async () => {
+    // an anonymous client has no local data to clean up - and a client whose
+    // credentials were not recognized must never be told to purge its data
+    getRulesSpy.mockReturnValue([]);
+
+    const res = await runChanges('some-db', undefined as unknown as UserInfo);
+
+    expect(res.lostPermissions).toEqual([]);
+  });
+
+  it('should still report lostPermissions to an authenticated user', async () => {
+    getRulesSpy.mockReturnValue([]);
+
+    const res = await runChanges('some-db', user);
+
+    expect(res.lostPermissions).toEqual([
+      schoolDoc._id,
+      privateSchoolDoc._id,
+      childDoc._id,
+    ]);
+  });
+
   it('should forward params', async () => {
     const params = { since: 'now', feed: 'continuous', limit: 500 };
     await runChanges('some-db', user, params);
@@ -449,6 +471,44 @@ describe('ChangesController', () => {
 
     expect(res.results.map((r) => r.id)).toEqual([schoolDoc._id, childDoc._id]);
     expect(res.lostPermissions).toEqual([]);
+  });
+
+  it('should check the changes of an attachments db against their entities', async () => {
+    getRulesSpy.mockReturnValue([
+      { subject: 'Child', action: 'read' },
+      {
+        subject: 'Child',
+        action: 'read',
+        inverted: true,
+        conditions: { private: true },
+      },
+    ]);
+    const attachments = ['Child:1', 'Child:2', 'Child:3'].map((_id) => ({
+      _id,
+      _attachments: { photo: { stub: true } },
+    }));
+    getSpy.mockReturnValue(createChanges(attachments));
+    // Child:3 has no entity
+    mockCouchdbService.post = jest.fn(() =>
+      of({
+        rows: [
+          { id: 'Child:1', doc: { _id: 'Child:1', private: false } },
+          { id: 'Child:2', doc: { _id: 'Child:2', private: true } },
+          { key: 'Child:3', error: 'not_found' },
+        ],
+      }),
+    ) as any;
+
+    const res = await runChanges('app-attachments', user);
+
+    expect(res.results.map((r) => r.id)).toEqual(['Child:1']);
+    expect(res.lostPermissions).toEqual(['Child:2', 'Child:3']);
+    expect(mockCouchdbService.post).toHaveBeenCalledWith(
+      'app',
+      '_all_docs',
+      { keys: ['Child:1', 'Child:2', 'Child:3'] },
+      { include_docs: true },
+    );
   });
 
   function createChanges(

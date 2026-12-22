@@ -6,6 +6,18 @@ import {
   jsonTokenParser,
 } from './json-array-filter';
 
+const dropMarked = (item: { id: string }) =>
+  item.id === 'drop' ? undefined : item;
+
+/** async batch mapper that records the ids of each batch and drops marked items */
+function recordingBatchMapper(batches: string[][]) {
+  return async (items: { id: string }[]) => {
+    batches.push(items.map(({ id }) => id));
+    await new Promise(setImmediate);
+    return items.map(dropMarked);
+  };
+}
+
 /**
  * Pipe `input` (optionally pre-chunked) through parser + filter transform
  * and return the re-serialized output string.
@@ -157,5 +169,41 @@ describe('JsonArrayFilterTransform', () => {
 
   it('rejects on malformed JSON', async () => {
     await expect(filterJson('{"rows": [}', keepAll)).rejects.toThrow();
+  });
+
+  describe('with a batch mapper', () => {
+    const input = JSON.stringify({
+      total_rows: 5,
+      rows: ['a', 'drop', 'b', 'c', 'drop'].map((id) => ({ id })),
+      bookmark: 'xyz',
+    });
+
+    it('maps items in batches of the given size, keeping their order', async () => {
+      const batches: string[][] = [];
+      const mapBatch = recordingBatchMapper(batches);
+      const output = await filterJson(input, {
+        arrayField: 'rows',
+        mapItem: { batchSize: 2, mapBatch },
+      });
+
+      expect(batches).toEqual([['a', 'drop'], ['b', 'c'], ['drop']]);
+      expect(JSON.parse(output)).toEqual({
+        total_rows: 5,
+        rows: [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+        bookmark: 'xyz',
+      });
+    });
+
+    it('rejects when mapping a batch fails', async () => {
+      await expect(
+        filterJson(input, {
+          arrayField: 'rows',
+          mapItem: {
+            batchSize: 2,
+            mapBatch: () => Promise.reject(new Error('lookup failed')),
+          },
+        }),
+      ).rejects.toThrow('lookup failed');
+    });
   });
 });

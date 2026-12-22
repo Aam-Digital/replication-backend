@@ -1,7 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { CouchdbService } from './couchdb.service';
+import {
+  buildCouchdbPath,
+  CouchdbPath,
+  CouchdbService,
+} from './couchdb.service';
 import { firstValueFrom, of, throwError } from 'rxjs';
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   UnauthorizedException,
@@ -183,5 +188,91 @@ describe('CouchdbService', () => {
 
     const response = firstValueFrom(service.login('user', 'wrong_pw'));
     return expect(response).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  describe('URL building', () => {
+    it.each<[string | undefined, CouchdbPath | undefined, string]>([
+      [undefined, undefined, '/'],
+      ['app', undefined, '/app/'],
+      ['app', '_all_docs', '/app/_all_docs'],
+      ['app', 'Child:1', '/app/Child%3A1'],
+      ['_users', 'org.couchdb.user:x', '/_users/org.couchdb.user%3Ax'],
+      ['app', 'a/b', '/app/a%2Fb'],
+      ['app', 'a b+c ü', '/app/a%20b%2Bc%20%C3%BC'],
+      ['app', '..%2Fx', '/app/..%252Fx'],
+      ['app', '_design/my view', '/app/_design/my%20view'],
+      ['app', '_local/a/b', '/app/_local/a%2Fb'],
+      ['app', ['_design/d', '_view', 'v'], '/app/_design/d/_view/v'],
+      [
+        'app-attachments',
+        ['Child:1', 'photo.jpg'],
+        '/app-attachments/Child%3A1/photo.jpg',
+      ],
+      [
+        'app-attachments',
+        ['Child:1', '../../app'],
+        '/app-attachments/Child%3A1/..%2F..%2Fapp',
+      ],
+      [
+        undefined,
+        ['_node', '_local', '_config', 'jwt_keys'],
+        '/_node/_local/_config/jwt_keys',
+      ],
+    ])('should encode db %p and path %p as %p', (db, path, expected) => {
+      expect(buildCouchdbPath(db, path)).toBe(expected);
+    });
+
+    it.each<[string | undefined, CouchdbPath | undefined]>([
+      ['', undefined],
+      ['.', undefined],
+      ['..', 'x'],
+      ['app/x', undefined],
+      ['../app', 'x'],
+      ['app', ''],
+      ['app', '.'],
+      ['app', '..'],
+      ['app', '_design/..'],
+      ['app', '_local/'],
+      ['app', ['..', 'x']],
+      ['app', ['Child:1', '..']],
+      ['app', ['Child:1', '.']],
+      ['app', ['Child:1', '']],
+      ['app', '\uD800'],
+    ])('should reject db %p with path %p', (db, path) => {
+      expect(() => buildCouchdbPath(db, path)).toThrow(BadRequestException);
+    });
+
+    it('should request the encoded URL', async () => {
+      jest.spyOn(mockHttpService, 'delete');
+
+      await firstValueFrom(service.delete('db', ['Child:1', 'a b']));
+
+      expect(mockHttpService.delete).toHaveBeenCalledWith(
+        `${DATABASE_URL}/db/Child%3A1/a%20b`,
+        { params: undefined },
+      );
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['get', () => firstValueFrom(service.get('db', '..'))],
+      ['put', () => firstValueFrom(service.put('db', { _id: '' }))],
+      ['delete', () => firstValueFrom(service.delete('db', ['doc', '..']))],
+      ['getStream', () => service.getStream('db', ['..', '_view', 'v'])],
+    ])(
+      'should fail %s with an invalid path without sending a request',
+      async (_, request) => {
+        (mockHttpService.axiosRef as any).request = jest.fn();
+        jest.spyOn(mockHttpService, 'get');
+        jest.spyOn(mockHttpService, 'put');
+        jest.spyOn(mockHttpService, 'delete');
+
+        await expect(request()).rejects.toBeInstanceOf(BadRequestException);
+
+        expect(mockHttpService.get).not.toHaveBeenCalled();
+        expect(mockHttpService.put).not.toHaveBeenCalled();
+        expect(mockHttpService.delete).not.toHaveBeenCalled();
+        expect(mockHttpService.axiosRef.request).not.toHaveBeenCalled();
+      },
+    );
   });
 });
