@@ -166,15 +166,7 @@ export class CouchdbService {
         HttpStatus.BAD_GATEWAY,
       );
     }
-    const exception = new HttpException(
-      response.data as string | Record<string, unknown>,
-      response.status,
-    );
-    // HttpException renders an object body as the constant "Http Exception",
-    // which leaves Sentry titles and logs without any hint of what CouchDB
-    // answered. Only the message changes; the body sent to the client does not.
-    exception.message = describeCouchdbFailure(response.status, response.data);
-    return exception;
+    return couchdbException(response.status, response.data);
   }
 
   head(
@@ -305,9 +297,11 @@ export class CouchdbService {
     }
     const text = await this.readBoundedText(body);
     if (text === undefined) {
-      return new HttpException(
-        { error: 'unreadable_error_body' },
+      // the error code is ours, not CouchDB's, so the message names only the status
+      return couchdbException(
         error.getStatus(),
+        { error: 'unreadable_error_body' },
+        describeCouchdbFailure(error.getStatus(), undefined),
       );
     }
     let parsed: unknown = text;
@@ -316,10 +310,7 @@ export class CouchdbService {
     } catch {
       // keep raw text if the error body is not JSON
     }
-    return new HttpException(
-      parsed as string | Record<string, unknown>,
-      error.getStatus(),
-    );
+    return couchdbException(error.getStatus(), parsed);
   }
 
   /**
@@ -400,6 +391,23 @@ export class CouchdbService {
         }),
       );
   }
+}
+
+/** The exception passing on the status and body of a failed CouchDB response. */
+function couchdbException(
+  status: number,
+  body: unknown,
+  message = describeCouchdbFailure(status, body),
+): HttpException {
+  const exception = new HttpException(
+    body as string | Record<string, unknown>,
+    status,
+  );
+  // HttpException renders an object body as the constant "Http Exception",
+  // which leaves Sentry titles and logs without any hint of what CouchDB
+  // answered. Only the message changes; the body sent to the client does not.
+  exception.message = message;
+  return exception;
 }
 
 /**
