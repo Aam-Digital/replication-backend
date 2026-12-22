@@ -52,6 +52,9 @@ export class DocumentWriteService {
   ): Promise<DocSuccess> {
     assertPlainDbName(db);
     document._id = docId;
+    if (ifMatch) {
+      document._rev = ifMatch;
+    }
     if (document._deleted) {
       this.assertNoAttachmentsDocDeletion(db);
     }
@@ -109,9 +112,8 @@ export class DocumentWriteService {
       existingDoc,
       document,
     );
-    if (ifMatch) {
-      document._rev = ifMatch;
-    }
+    // The merged doc has the current rev, which would hide a conflict from CouchDB.
+    finalDoc._rev = document._rev;
     const result = await firstValueFrom(this.couchdbService.put(db, finalDoc));
     await this.auditService.record(
       db,
