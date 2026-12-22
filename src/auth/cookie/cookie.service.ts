@@ -4,7 +4,7 @@ import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { CookieJwtPayload } from '../jwt-payload.types';
 
 export const TOKEN_KEY = 'access_token';
-export const COOKIE_EXPIRATION_TIME = 1000 * 60 * 60 * 2; // 2h expiration time
+export const COOKIE_EXPIRATION_SECONDS = 60 * 60 * 2;
 
 /**
  * Utility service to create cookies after the authentication process
@@ -24,11 +24,13 @@ export class CookieService {
       name: user.name,
       roles: user.roles,
     };
-    const jwtToken = this.jwtService.sign(payload);
+    const jwtToken = this.jwtService.sign(payload, {
+      expiresIn: COOKIE_EXPIRATION_SECONDS,
+    });
 
     response.cookie(TOKEN_KEY, jwtToken, {
       httpOnly: true,
-      expires: new Date(Date.now() + COOKIE_EXPIRATION_TIME),
+      expires: new Date(Date.now() + COOKIE_EXPIRATION_SECONDS * 1000),
     });
   }
 }

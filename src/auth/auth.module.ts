@@ -4,7 +4,7 @@ import { HttpModule } from '@nestjs/axios';
 import { PassportModule } from '@nestjs/passport';
 import { JwtModule } from '@nestjs/jwt';
 import { JwtCookieStrategy } from './guards/jwt-cookie/jwt-cookie-strategy.service';
-import { COOKIE_EXPIRATION_TIME, CookieService } from './cookie/cookie.service';
+import { CookieService } from './cookie/cookie.service';
 import { ConfigService } from '@nestjs/config';
 import { BasicAuthStrategy } from './guards/basic-auth/basic-auth.strategy';
 import { JwtBearerStrategy } from './guards/jwt-bearer/jwt-bearer.strategy';
@@ -20,9 +20,6 @@ import { JwtBearerGuard } from './guards/jwt-bearer/jwt-bearer.guard';
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>(AuthModule.JWT_SECRET_ENV),
-        signOptions: {
-          expiresIn: COOKIE_EXPIRATION_TIME,
-        },
       }),
     }),
   ],
