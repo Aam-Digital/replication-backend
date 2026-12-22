@@ -255,10 +255,12 @@ export class CouchdbStartupInvariantsService implements OnModuleInit {
     let jwtKeys: Record<string, string>;
     try {
       jwtKeys = await firstValueFrom(
-        this.couchdbService.get<Record<string, string>>(
-          '_node/_local/_config',
+        this.couchdbService.get<Record<string, string>>(undefined, [
+          '_node',
+          '_local',
+          '_config',
           'jwt_keys',
-        ),
+        ]),
       );
     } catch (error) {
       if (

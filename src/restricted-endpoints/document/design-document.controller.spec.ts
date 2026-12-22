@@ -205,7 +205,7 @@ describe('DesignDocumentController', () => {
 
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { key: '"Alice"' },
       );
       expect(body()).toEqual(viewResult);
@@ -297,7 +297,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.getStream).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { limit: '2', skip: '1' },
       );
     });
@@ -353,7 +353,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.getStream).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { limit: '0', include_docs: 'true' },
       );
       // include_docs filtering still applies to the streamed result
@@ -424,7 +424,7 @@ describe('DesignDocumentController', () => {
 
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 5, limit: 10 }, // remaining(2) * INTERNAL_LIMIT_MULTIPLIER(5)
       );
       const result = body();
@@ -461,7 +461,7 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 0, limit: 10 },
       );
       const result = body();
@@ -501,13 +501,13 @@ describe('DesignDocumentController', () => {
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         1,
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 0, limit: 10 },
       );
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         2,
         databaseName,
-        '_design/search_index/_view/by_name',
+        ['_design/search_index', '_view', 'by_name'],
         { include_docs: 'true', skip: 10, limit: 10 },
       );
       const result = body();

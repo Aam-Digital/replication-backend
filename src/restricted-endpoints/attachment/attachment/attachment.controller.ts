@@ -18,7 +18,10 @@ import { createProxyMiddleware } from 'http-proxy-middleware';
 import { firstValueFrom } from 'rxjs';
 import { CombinedAuthGuard } from '../../../auth/guards/combined-auth/combined-auth.guard';
 import { User } from '../../../auth/user.decorator';
-import { CouchdbService } from '../../../couchdb/couchdb.service';
+import {
+  buildCouchdbPath,
+  CouchdbService,
+} from '../../../couchdb/couchdb.service';
 import { entityDbOf } from '../../../couchdb/attachment-cleanup.service';
 import {
   Action,
@@ -100,7 +103,7 @@ export class AttachmentController {
     @Res() response: Response,
   ) {
     await this.ensurePermissions(user, 'update', db, docId);
-    this.proxy(request, response, () => undefined);
+    this.forward(request, response, db, docId, property);
   }
 
   /**
@@ -122,7 +125,7 @@ export class AttachmentController {
     @Res() response: Response,
   ) {
     await this.ensurePermissions(user, 'read', db, docId);
-    this.proxy(request, response, () => undefined);
+    this.forward(request, response, db, docId, property);
   }
 
   /**
@@ -142,7 +145,25 @@ export class AttachmentController {
     @User() user: UserInfo,
   ) {
     await this.ensurePermissions(user, 'delete', db, docId);
-    return this.couchDB.delete(db, `${docId}/${property}`, params);
+    return this.couchDB.delete(db, [docId, property], params);
+  }
+
+  /**
+   * Proxy the request to the attachment, with the path encoded from the
+   * route params so that CouchDB resolves the same document as the
+   * permission check.
+   */
+  private forward(
+    request: Request,
+    response: Response,
+    db: string,
+    docId: string,
+    property: string,
+  ) {
+    const queryStart = request.url.indexOf('?');
+    const query = queryStart < 0 ? '' : request.url.slice(queryStart);
+    request.url = buildCouchdbPath(db, [docId, property]) + query;
+    this.proxy(request, response, () => undefined);
   }
 
   private async ensurePermissions(

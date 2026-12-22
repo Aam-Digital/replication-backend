@@ -92,7 +92,7 @@ describe('CouchdbStartupInvariantsService', () => {
           : of({ ok: true }),
       ),
     );
-    couchdbService.get.mockImplementation((db?: string, docId?: string) => {
+    couchdbService.get.mockImplementation((db?: string, docId?: unknown) => {
       if (db === undefined && docId === '_all_dbs') {
         if (allDbsResult === 'forbidden')
           return throwError(() => fakeHttpException(403)) as any;
@@ -105,7 +105,7 @@ describe('CouchdbStartupInvariantsService', () => {
         }
         return of(security ?? lockedDownSecurity) as any;
       }
-      if (docId === 'jwt_keys') {
+      if (Array.isArray(docId) && docId.at(-1) === 'jwt_keys') {
         if (jwtKeys === 'absent')
           return throwError(() => fakeHttpException(404)) as any;
         if (jwtKeys === 'forbidden')
@@ -295,10 +295,12 @@ describe('CouchdbStartupInvariantsService', () => {
         'app-attachments',
         '_security',
       );
-      expect(couchdbService.get).toHaveBeenCalledWith(
-        '_node/_local/_config',
+      expect(couchdbService.get).toHaveBeenCalledWith(undefined, [
+        '_node',
+        '_local',
+        '_config',
         'jwt_keys',
-      );
+      ]);
     });
   });
 
