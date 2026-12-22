@@ -210,6 +210,9 @@ export class PermissionCheckController {
       if (error instanceof HttpException && error.getStatus() === 404) {
         throw new BadRequestException(`entityDoc not found: ${entityId}`);
       }
+      if (error instanceof BadRequestException) {
+        throw error; // invalid entity id
+      }
 
       this.logger.error('Failed to load canonical entity document', {
         entityId,
