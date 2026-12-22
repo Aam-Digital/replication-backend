@@ -1,5 +1,10 @@
 import request from 'supertest';
-import { basicAuth, startTestApp, TestContext } from './utils/test-app';
+import {
+  basicAuth,
+  startTestApp,
+  TestContext,
+  waitFor,
+} from './utils/test-app';
 
 type Method = 'get' | 'put' | 'delete';
 type Auth = 'user' | 'admin' | 'anonymous';
@@ -25,6 +30,11 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
       });
       couch.putDoc('app-attachments', { _id: 'Note:1' });
     });
+    // the app resets replication checkpoints (`_local` docs) shortly after startup;
+    // let that finish so that its requests don't show up in a test's request log
+    await waitFor(
+      () => ctx.couch.requestsFor('GET', '/app/_local_docs').length > 0,
+    );
   });
 
   afterAll(() => ctx.stop());
