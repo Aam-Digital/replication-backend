@@ -348,7 +348,8 @@ describe('BulkDocumentService', () => {
         .spyOn(mockRulesService, 'getRulesForUser')
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
       const newChild = { ...getChildDoc(), _id: 'Child:2' };
-      stubCouchdb({ existing: [childDoc] });
+      // entities in `app`, attachments docs in `app-attachments`
+      stubCouchdb({ existing: [childDoc, newChild], attachments: [childDoc] });
 
       const response = await service.handleBulkDocs(
         { new_edits: true, docs: [deleted(childDoc), newChild] },
@@ -371,7 +372,10 @@ describe('BulkDocumentService', () => {
           .spyOn(mockRulesService, 'getRulesForUser')
           .mockReturnValue([{ action: 'manage', subject: 'all' }]);
         const newChild = { ...getChildDoc(), _id: 'Child:2' };
-        stubCouchdb({ existing: [childDoc] });
+        stubCouchdb({
+          existing: [childDoc, newChild],
+          attachments: [childDoc],
+        });
 
         const response = await service.handleBulkDocs(
           { new_edits: newEdits, docs: [doc, newChild] },
@@ -388,7 +392,11 @@ describe('BulkDocumentService', () => {
       jest
         .spyOn(mockRulesService, 'getRulesForUser')
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
-      stubCouchdb({ existing: [childDoc], conflicts: ['Child:1'] });
+      stubCouchdb({
+        existing: [childDoc],
+        attachments: [childDoc],
+        conflicts: ['Child:1'],
+      });
 
       const response = await service.handleBulkDocs(
         { new_edits: true, docs: [{ _id: 'Child:1' }] },
@@ -548,7 +556,7 @@ describe('BulkDocumentService', () => {
         '_find',
         async () =>
           (await filterFind({ docs: attachments }, normalUser, db)).docs.map(
-            (d) => d._id!,
+            (d) => d._id ?? '',
           ),
       ],
       [
@@ -693,7 +701,7 @@ describe('BulkDocumentService', () => {
 /** Answer `_all_docs` for `keys` (or all docs) like CouchDB, with `include_docs`. */
 function allDocsResponse(
   docs: DatabaseDocument[],
-  keys = docs.map((doc) => doc._id!),
+  keys = docs.map((doc) => doc._id),
 ) {
   return {
     total_rows: docs.length,
