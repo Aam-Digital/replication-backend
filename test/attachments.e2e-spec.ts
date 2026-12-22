@@ -1,5 +1,11 @@
 import request from 'supertest';
-import { basicAuth, startTestApp, TestContext } from './utils/test-app';
+import { AuditService } from '../src/audit/audit.service';
+import {
+  basicAuth,
+  startTestApp,
+  TestContext,
+  waitFor,
+} from './utils/test-app';
 
 /**
  * E2E tests for the attachment endpoints, which check permissions on the
@@ -75,6 +81,43 @@ describe('Attachment endpoints (e2e)', () => {
     expect(
       Buffer.from(authHeader.replace('Basic ', ''), 'base64').toString(),
     ).toBe('internal-admin:internal-admin-pw');
+  });
+
+  it('records an upload with the revision from the response of CouchDB', async () => {
+    const record = jest.spyOn(ctx.app.get(AuditService), 'recordFileChange');
+
+    const res = await request(ctx.app.getHttpServer())
+      .put('/app-attachments/Child:1/photo')
+      .set(...basicAuth('user', 'user-pw'))
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('new-binary-data'))
+      .expect(201);
+
+    await waitFor(() => record.mock.calls.length > 0);
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(
+      'app-attachments',
+      'Child:1',
+      'photo',
+      res.body.rev,
+      expect.objectContaining({ name: 'user' }),
+    );
+    record.mockRestore();
+  });
+
+  it('does not record a failed upload', async () => {
+    const record = jest.spyOn(ctx.app.get(AuditService), 'recordFileChange');
+    ctx.couch.rejectNextUpload = true;
+
+    await request(ctx.app.getHttpServer())
+      .put('/app-attachments/Child:1/photo')
+      .set(...basicAuth('user', 'user-pw'))
+      .set('Content-Type', 'application/octet-stream')
+      .send(Buffer.from('new-binary-data'))
+      .expect(409);
+
+    expect(record).not.toHaveBeenCalled();
+    record.mockRestore();
   });
 
   it('deletes an attachment when user may update the entity', async () => {

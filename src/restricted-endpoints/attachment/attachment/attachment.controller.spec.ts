@@ -7,11 +7,13 @@ import { authGuardMockProviders } from '../../../auth/auth-guard-mock.providers'
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { UserInfo } from '../../session/user-auth.dto';
 import { ConfigService } from '@nestjs/config';
+import { AuditService } from '../../../audit/audit.service';
 
 describe('AttachmentController', () => {
   let controller: AttachmentController;
   let mockCouchDB: CouchdbService;
   let mockPermissions: PermissionService;
+  let mockAudit: { recordFileChange: jest.Mock };
 
   let user: UserInfo;
 
@@ -20,8 +22,9 @@ describe('AttachmentController', () => {
 
     mockCouchDB = {
       get: () => of(undefined),
-      delete: () => of(undefined),
+      delete: () => of({ ok: true, id: 'docId', rev: '2-rev' }),
     } as any;
+    mockAudit = { recordFileChange: jest.fn() };
     mockPermissions = {
       isAllowedTo: jest.fn(),
     } as any;
@@ -32,6 +35,7 @@ describe('AttachmentController', () => {
         { provide: CouchdbService, useValue: mockCouchDB },
         { provide: PermissionService, useValue: mockPermissions },
         { provide: ConfigService, useValue: { get: () => 'test' } },
+        { provide: AuditService, useValue: mockAudit },
       ],
     }).compile();
 
@@ -144,7 +148,7 @@ describe('AttachmentController', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('should call couchDB service if user is allowed to delete', async () => {
+  it('should delete the file and record it if user is allowed to delete', async () => {
     jest.spyOn(mockPermissions, 'isAllowedTo').mockResolvedValue(true);
     jest.spyOn(mockCouchDB, 'delete');
 
@@ -159,5 +163,12 @@ describe('AttachmentController', () => {
     expect(mockCouchDB.delete).toHaveBeenCalledWith('db', ['docId', 'prop'], {
       rev: '1-rev',
     });
+    expect(mockAudit.recordFileChange).toHaveBeenCalledWith(
+      'db',
+      'docId',
+      'prop',
+      '2-rev',
+      user,
+    );
   });
 });

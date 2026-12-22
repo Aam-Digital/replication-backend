@@ -78,6 +78,9 @@ export class MockCouchDb {
    */
   truncateNextChanges = false;
 
+  /** When set, the next attachment upload is answered with a conflict. */
+  rejectNextUpload = false;
+
   /** timers of pending connection aborts, cleared by {@link stop} */
   private readonly pendingDestroys: NodeJS.Timeout[] = [];
 
@@ -581,6 +584,13 @@ export class MockCouchDb {
     });
 
     this.app.put('/:db/:docId/:property', (req, res) => {
+      if (this.rejectNextUpload) {
+        this.rejectNextUpload = false;
+        return res.status(409).json({
+          error: 'conflict',
+          reason: 'Document update conflict.',
+        });
+      }
       const docs = this.getDb(req.params.db);
       const stored = this.putDoc(req.params.db, {
         ...(docs.get(req.params.docId) ?? {}),

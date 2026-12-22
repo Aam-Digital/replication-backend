@@ -3,6 +3,8 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  HttpStatus,
+  Logger,
   Param,
   Put,
   Query,
@@ -15,7 +17,9 @@ import { ConfigService } from '@nestjs/config';
 import { ApiQuery } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
+import { IncomingMessage } from 'http';
 import { firstValueFrom } from 'rxjs';
+import { AuditService } from '../../../audit/audit.service';
 import { CombinedAuthGuard } from '../../../auth/guards/combined-auth/combined-auth.guard';
 import { User } from '../../../auth/user.decorator';
 import {
@@ -28,6 +32,7 @@ import {
   PermissionService,
 } from '../../../permissions/permission/permission.service';
 import { QueryParams } from '../../replication/bulk-document/couchdb-dtos/document.dto';
+import { DocSuccess } from '../../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../session/user-auth.dto';
 
 /**
@@ -46,10 +51,19 @@ export class AttachmentController {
    */
   proxy: ReturnType<typeof createProxyMiddleware>;
 
+  private readonly logger = new Logger(AttachmentController.name);
+
+  /** what to do with CouchDB's response to an upload, by its request */
+  private readonly uploads = new WeakMap<
+    IncomingMessage,
+    (proxyRes: IncomingMessage) => void
+  >();
+
   constructor(
     private couchDB: CouchdbService,
     private permissions: PermissionService,
     private configService: ConfigService,
+    private auditService: AuditService,
   ) {
     this.databaseUrl = this.configService.get<string>(
       CouchdbService.DATABASE_URL_ENV,
@@ -77,6 +91,7 @@ export class AttachmentController {
           proxyReq.setHeader('authorization', `Basic ${authHeader}`);
           proxyReq.removeHeader('cookie');
         },
+        proxyRes: (proxyRes, request) => this.uploads.get(request)?.(proxyRes),
       },
     });
   }
@@ -103,6 +118,11 @@ export class AttachmentController {
     @Res() response: Response,
   ) {
     await this.ensurePermissions(user, 'update', db, docId);
+    this.uploads.set(request, (proxyRes) =>
+      this.onUploaded(proxyRes, (rev) =>
+        this.auditService.recordFileChange(db, docId, property, rev, user),
+      ),
+    );
     this.forward(request, response, db, docId, property);
   }
 
@@ -145,7 +165,45 @@ export class AttachmentController {
     @User() user: UserInfo,
   ) {
     await this.ensurePermissions(user, 'delete', db, docId);
-    return this.couchDB.delete(db, [docId, property], params);
+    const result = await firstValueFrom(
+      this.couchDB.delete(db, [docId, property], params),
+    );
+    await this.auditService.recordFileChange(
+      db,
+      docId,
+      property,
+      result.rev,
+      user,
+    );
+    return result;
+  }
+
+  /**
+   * Read the new revision from CouchDB's response to an upload, while the proxy
+   * forwards it to the client.
+   */
+  private onUploaded(
+    proxyRes: IncomingMessage,
+    callback: (rev: string) => Promise<void>,
+  ) {
+    // CouchDB answers 202 if not all nodes of a cluster have stored it yet
+    if (
+      proxyRes.statusCode !== HttpStatus.CREATED &&
+      proxyRes.statusCode !== HttpStatus.ACCEPTED
+    ) {
+      return;
+    }
+    const chunks: Buffer[] = [];
+    // listen instead of iterating, which would take the data from the proxy
+    proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
+    proxyRes.on('end', () => {
+      try {
+        const body = Buffer.concat(chunks).toString();
+        void callback((JSON.parse(body) as DocSuccess).rev);
+      } catch (err) {
+        this.logger.error('Failed to read the response to an upload', err);
+      }
+    });
   }
 
   /**
