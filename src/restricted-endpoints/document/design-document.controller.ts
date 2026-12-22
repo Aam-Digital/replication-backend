@@ -18,7 +18,7 @@ import { User } from '../../auth/user.decorator';
 import { ClientDisconnectedError } from '../../common/client-disconnected.error';
 import { JsonArrayResponseStream } from '../../common/json-array-response-stream';
 import { streamFilteredJsonArray } from '../../common/stream-filtered-json-array';
-import { CouchdbService } from '../../couchdb/couchdb.service';
+import { CouchdbPath, CouchdbService } from '../../couchdb/couchdb.service';
 import {
   PermissionCheck,
   PermissionService,
@@ -156,7 +156,7 @@ export class DesignDocumentController {
     @Query() queryParams: ViewQueryParams,
     @Res() res: Response,
   ): Promise<void> {
-    const viewPath = `_design/${designName}/_view/${viewName}`;
+    const viewPath: CouchdbPath = [`_design/${designName}`, '_view', viewName];
     const includeDocs =
       queryParams.include_docs === 'true' || queryParams.include_docs === true;
     const limit = this.parseInt(queryParams.limit, 1);
@@ -226,7 +226,7 @@ export class DesignDocumentController {
    */
   private async streamPermittedViewRows(
     db: string,
-    viewPath: string,
+    viewPath: CouchdbPath,
     queryParams: ViewQueryParams,
     skip: number,
     limit: number,

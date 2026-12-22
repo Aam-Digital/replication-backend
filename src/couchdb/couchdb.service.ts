@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -7,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AxiosResponse, Method } from 'axios';
-import { catchError, map, Observable, of } from 'rxjs';
+import { catchError, defer, map, Observable, of } from 'rxjs';
 import { Readable } from 'stream';
 import {
   DatabaseDocument,
@@ -17,6 +18,67 @@ import {
   SessionResponse,
   UserInfo,
 } from '../restricted-endpoints/session/user-auth.dto';
+
+/**
+ * A path below a database: a document id (or an endpoint like `_all_docs`),
+ * or its segments, e.g. `[docId, attachmentName]`.
+ * The first segment is a document id, the others are single path segments.
+ */
+export type CouchdbPath = string | [string, ...string[]];
+
+/** document id prefixes that CouchDB expects as a literal `/` in the URL */
+const DOC_ID_PREFIXES = ['_design/', '_local/'];
+
+/**
+ * Build the URL path (`/<db>/<path>`) of a CouchDB resource, encoding each
+ * part so that it addresses exactly the given database and document.
+ *
+ * @throws BadRequestException for a database name containing `/` or any
+ *   part that is empty, `.` or `..` (URL resolution would drop or merge it)
+ */
+export function buildCouchdbPath(db?: string, path?: CouchdbPath): string {
+  let url = '/';
+  if (db !== undefined) {
+    if (db.includes('/')) {
+      throw invalidPathPart('illegal_database_name');
+    }
+    url += encodePathSegment(db, 'illegal_database_name') + '/';
+  }
+  if (path !== undefined) {
+    const [docId, ...segments] = typeof path === 'string' ? [path] : path;
+    url += [
+      encodeDocId(docId),
+      ...segments.map((s) => encodePathSegment(s, 'illegal_docid')),
+    ].join('/');
+  }
+  return url;
+}
+
+function encodeDocId(docId: string): string {
+  const prefix = DOC_ID_PREFIXES.find((p) => docId.startsWith(p)) ?? '';
+  return (
+    prefix + encodePathSegment(docId.slice(prefix.length), 'illegal_docid')
+  );
+}
+
+function encodePathSegment(segment: string, error: string): string {
+  if (segment === '' || segment === '.' || segment === '..') {
+    throw invalidPathPart(error);
+  }
+  try {
+    return encodeURIComponent(segment);
+  } catch {
+    // lone surrogates cannot be encoded
+    throw invalidPathPart(error);
+  }
+}
+
+function invalidPathPart(error: string) {
+  return new BadRequestException({
+    error,
+    reason: 'Invalid database name or document id',
+  });
+}
 
 /** lowest HTTP status that does not indicate success */
 const FIRST_NON_SUCCESS_STATUS = 300;
@@ -112,33 +174,31 @@ export class CouchdbService {
 
   head(
     databaseName?: string,
-    documentId?: string,
+    documentId?: CouchdbPath,
     params?: Record<string, unknown>,
   ): Observable<AxiosResponse> {
-    return this.httpService.head(this.buildDocUrl(databaseName, documentId), {
-      params,
-    });
+    return defer(() =>
+      this.httpService.head(this.buildDocUrl(databaseName, documentId), {
+        params,
+      }),
+    );
   }
 
   get<T = DatabaseDocument>(
     databaseName?: string,
-    documentId?: string,
+    documentId?: CouchdbPath,
     params?: Record<string, unknown>,
   ): Observable<T> {
-    return this.httpService
-      .get<T>(this.buildDocUrl(databaseName, documentId), { params })
-      .pipe(map((response) => response.data));
+    return defer(() =>
+      this.httpService.get<T>(this.buildDocUrl(databaseName, documentId), {
+        params,
+      }),
+    ).pipe(map((response) => response.data));
   }
 
-  private buildDocUrl(db?: string, documentId?: string): string {
-    let url = `${this.databaseUrl}/`;
-    if (db) {
-      url += `${db}/`;
-    }
-    if (documentId) {
-      url += documentId;
-    }
-    return url;
+  /** @throws BadRequestException see {@link buildCouchdbPath} */
+  private buildDocUrl(db?: string, documentId?: CouchdbPath): string {
+    return this.databaseUrl + buildCouchdbPath(db, documentId);
   }
 
   /**
@@ -146,7 +206,9 @@ export class CouchdbService {
    * Uses the proxy's admin credentials (applied to all requests by default).
    */
   createDb(dbName: string): Observable<{ ok: boolean }> {
-    return this.httpService.put<{ ok: boolean }>(this.buildDocUrl(dbName)).pipe(
+    return defer(() =>
+      this.httpService.put<{ ok: boolean }>(this.buildDocUrl(dbName)),
+    ).pipe(
       map((response) => response.data),
       catchError((err) => {
         const status = err?.status ?? err?.getStatus?.();
@@ -162,9 +224,9 @@ export class CouchdbService {
   /**
    * GET a CouchDB endpoint as a raw response stream (see {@link postStream}).
    */
-  getStream(
+  async getStream(
     databaseName?: string,
-    documentId?: string,
+    documentId?: CouchdbPath,
     params?: Record<string, unknown>,
   ): Promise<Readable> {
     return this.requestStream(
@@ -185,9 +247,9 @@ export class CouchdbService {
    * Rejects with the same HttpException mapping as the buffered methods if
    * CouchDB responds with an error status.
    */
-  postStream(
+  async postStream(
     dbName: string,
-    documentID: string,
+    documentID: CouchdbPath,
     body: unknown,
     params?: Record<string, unknown>,
   ): Promise<Readable> {
@@ -287,30 +349,35 @@ export class CouchdbService {
   }
 
   put(dbName: string, document: DatabaseDocument): Observable<DocSuccess> {
-    return this.httpService
-      .put<DocSuccess>(this.buildDocUrl(dbName, document._id), document)
-      .pipe(map((response) => response.data));
+    return defer(() =>
+      this.httpService.put<DocSuccess>(
+        this.buildDocUrl(dbName, document._id ?? ''),
+        document,
+      ),
+    ).pipe(map((response) => response.data));
   }
 
   post<T>(
     dbName: string,
-    documentID: string,
+    documentID: CouchdbPath,
     body: unknown,
     params?: Record<string, unknown>,
   ): Observable<T> {
-    return this.httpService
-      .post<T>(this.buildDocUrl(dbName, documentID), body, { params })
-      .pipe(map((res) => res.data));
+    return defer(() =>
+      this.httpService.post<T>(this.buildDocUrl(dbName, documentID), body, {
+        params,
+      }),
+    ).pipe(map((res) => res.data));
   }
 
   delete(
     db: string,
-    id: string,
+    id: CouchdbPath,
     params?: Record<string, unknown>,
   ): Observable<DocSuccess> {
-    return this.httpService
-      .delete(this.buildDocUrl(db, id), { params })
-      .pipe(map((res) => res.data));
+    return defer(() =>
+      this.httpService.delete<DocSuccess>(this.buildDocUrl(db, id), { params }),
+    ).pipe(map((res) => res.data));
   }
 
   login(username: string, password: string): Observable<UserInfo> {
