@@ -348,21 +348,31 @@ describe('BulkDocumentService', () => {
         .spyOn(mockRulesService, 'getRulesForUser')
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
       const newChild = { ...getChildDoc(), _id: 'Child:2' };
+      const withoutFiles = { ...getChildDoc(), _id: 'Child:3' };
       // entities in `app`, attachments docs in `app-attachments`
-      stubCouchdb({ existing: [childDoc, newChild], attachments: [childDoc] });
+      stubCouchdb({
+        existing: [childDoc, newChild, withoutFiles],
+        attachments: [childDoc],
+      });
 
       const response = await service.handleBulkDocs(
-        { new_edits: true, docs: [deleted(childDoc), newChild] },
+        {
+          new_edits: true,
+          docs: [deleted(childDoc), newChild, deleted(withoutFiles)],
+        },
         normalUser,
         'app-attachments',
       );
 
       expect(forwardedIds()).toEqual(['Child:2']);
       expect(response[0]).toEqual(forbidden(childDoc));
+      expect(response[2]).toEqual(forbidden(withoutFiles));
     });
 
     it.each<[string, boolean, DatabaseDocument]>([
       ['with _rev', true, getChildDoc()],
+      ['without _rev', true, { _id: 'Child:1' }],
+      ['with _revisions', true, { ...getChildDoc(), _rev: undefined }],
       ['replicated', false, getChildDoc()],
       ['replicated without _rev', false, { _id: 'Child:1' }],
     ])(
@@ -387,27 +397,6 @@ describe('BulkDocumentService', () => {
         expect(response).toContainEqual(forbidden(doc));
       },
     );
-
-    it("forwards a write without _rev to an existing attachments doc, for CouchDB's conflict", async () => {
-      jest
-        .spyOn(mockRulesService, 'getRulesForUser')
-        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
-      stubCouchdb({
-        existing: [childDoc],
-        attachments: [childDoc],
-        conflicts: ['Child:1'],
-      });
-
-      const response = await service.handleBulkDocs(
-        { new_edits: true, docs: [{ _id: 'Child:1' }] },
-        normalUser,
-        'app-attachments',
-      );
-
-      expect(response).toEqual([
-        expect.objectContaining({ id: 'Child:1', error: 'conflict' }),
-      ]);
-    });
 
     it('rejects a percent-encoded db name, which CouchDB would decode to the attachments db', async () => {
       jest

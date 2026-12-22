@@ -218,10 +218,8 @@ export class BulkDocumentService {
       const existingDoc = existingDocs.get(doc._id);
       const action = requiredAction(doc, existingDoc);
       const permitted =
-        !(
-          attachmentsDb &&
-          replacesWholeAttachmentsDoc(doc, existingDoc, request.new_edits)
-        ) && can(action, existingDoc ?? doc);
+        (!attachmentsDb || isNewDoc(doc, existingDoc)) &&
+        can(action, existingDoc ?? doc);
       if (permitted) {
         return 'forward';
       }
@@ -289,22 +287,17 @@ function requiredAction(
 }
 
 /**
- * Whether a write to an attachments db deletes or overwrites a whole doc, which only
- * the server may do (see {@link isAttachmentsDb}).
+ * Whether the write creates the doc. In an attachments db, clients may write a doc as
+ * a whole only to create it (see {@link isAttachmentsDb}).
  *
- * Without `_rev`, CouchDB itself answers a normal write to an existing doc with a
- * conflict, so that one is forwarded. A replication write (`new_edits: false`) is not
- * checked against the current rev, so it is refused for any existing doc.
+ * Single files are added to and removed from an existing doc through the attachment
+ * endpoint instead (`<db>/<id>/<property>`, see `AttachmentController`).
  */
-function replacesWholeAttachmentsDoc(
+function isNewDoc(
   doc: DatabaseDocument,
   existingDoc: DatabaseDocument | undefined,
-  newEdits: boolean | undefined,
 ): boolean {
-  if (doc._deleted) {
-    return true;
-  }
-  return !!existingDoc && (!!doc._rev || newEdits === false);
+  return !existingDoc && !doc._deleted;
 }
 
 /**
