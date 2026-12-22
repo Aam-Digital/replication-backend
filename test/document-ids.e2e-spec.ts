@@ -39,13 +39,15 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
   /** requests CouchDB received, without the ones of the app's own background tasks */
   function couchRequests(): string[] {
     return ctx.couch.requests
+      .map((r) => `${r.method} ${r.url}`)
       .filter(
         (r) =>
-          !/^\/(_session|_node\/|app\/(_changes|Config%3APermissions))/.test(
-            r.url,
-          ),
-      )
-      .map((r) => `${r.method} ${r.url}`);
+          !/^\w+ \/(_session|_node\/|app\/(_changes|Config%3APermissions))/.test(
+            r,
+          ) &&
+          // checkpoints are cleared with a delay after a permission change
+          !/^(GET \/app\/_local_docs|DELETE \/app\/_local\/)/.test(r),
+      );
   }
 
   beforeEach(() => ctx.couch.clearRequestLog());
