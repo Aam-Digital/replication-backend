@@ -201,8 +201,7 @@ export class BulkDocumentService {
     db: string,
   ): WriteDecision[] {
     const ability = this.permissionService.getAbilityFor(user);
-    // see isAttachmentsDb: whole attachments docs are only deleted by the server
-    const deletionsAllowed = !isAttachmentsDb(db);
+    const attachmentsDb = isAttachmentsDb(db);
     const deniedIds: string[] = [];
     const deniedActions: Partial<Record<WriteAction, number>> = {};
 
@@ -213,8 +212,10 @@ export class BulkDocumentService {
       const existingDoc = existingDocs.get(doc._id);
       const action = requiredAction(doc, existingDoc);
       const permitted =
-        (deletionsAllowed || !doc._deleted) &&
-        ability.can(action, existingDoc ?? doc);
+        !(
+          attachmentsDb &&
+          replacesWholeAttachmentsDoc(doc, existingDoc, request.new_edits)
+        ) && ability.can(action, existingDoc ?? doc);
       if (permitted) {
         return 'forward';
       }
@@ -268,6 +269,25 @@ function requiredAction(
     return 'create';
   }
   return updatedDoc._deleted ? 'delete' : 'update';
+}
+
+/**
+ * Whether a write to an attachments db deletes or overwrites a whole doc, which only
+ * the server may do (see {@link isAttachmentsDb}).
+ *
+ * Without `_rev`, CouchDB itself answers a normal write to an existing doc with a
+ * conflict, so that one is forwarded. A replication write (`new_edits: false`) is not
+ * checked against the current rev, so it is refused for any existing doc.
+ */
+function replacesWholeAttachmentsDoc(
+  doc: DatabaseDocument,
+  existingDoc: DatabaseDocument | undefined,
+  newEdits: boolean | undefined,
+): boolean {
+  if (doc._deleted) {
+    return true;
+  }
+  return !!existingDoc && (!!doc._rev || newEdits === false);
 }
 
 /**

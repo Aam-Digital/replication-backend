@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { AxiosResponse } from 'axios';
 import { Request as Req } from 'express';
@@ -284,7 +284,7 @@ describe('DocumentController', () => {
   it('should allow create operation if user has permission', async () => {
     jest
       .spyOn(mockCouchDBService, 'get')
-      .mockReturnValue(throwError(() => new Error()));
+      .mockReturnValue(throwError(() => new NotFoundException()));
 
     const response = controller.putDocument(
       mockReq,
@@ -308,7 +308,7 @@ describe('DocumentController', () => {
   it('should throw an unauthorized exception if user does not have create permission', async () => {
     jest
       .spyOn(mockCouchDBService, 'get')
-      .mockReturnValue(throwError(() => new Error()));
+      .mockReturnValue(throwError(() => new NotFoundException()));
     mockAbility([{ subject: COUCHDB_USER_DOC, action: ['update', 'read'] }]);
     mockPermissionService.isAllowedTo = jest.fn(
       async (action) => action === 'update' || action === 'read',
