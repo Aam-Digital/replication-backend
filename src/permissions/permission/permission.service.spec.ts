@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PermissionService } from './permission.service';
 import { DocumentRule, RulesService } from '../rules/rules.service';
@@ -120,50 +121,77 @@ describe('PermissionService', () => {
     expect(result).toBe(false);
   });
 
-  it('should return isAllowedTo to for app-attachment based on check for the actual app entity', async () => {
+  it.each([
+    ['app-attachments', 'app'],
+    ['notes-attachments', 'notes'],
+  ])(
+    'should check permissions for %s on the entity from %s',
+    async (attachmentsDb, entityDb) => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([
+          { action: 'read', subject: 'Aser', conditions: { x: true } },
+        ]);
+
+      const allowedEntityDoc: DatabaseDocument = {
+        _id: 'Aser:someId',
+        _rev: 'someRev',
+        x: true,
+      };
+      jest
+        .spyOn(mockCouchDBService, 'get')
+        .mockReturnValue(of(allowedEntityDoc));
+
+      const attachmentDoc: DatabaseDocument = {
+        _id: 'Aser:someId',
+        _rev: 'attRev',
+      };
+
+      const result = await service.isAllowedTo(
+        'read',
+        attachmentDoc,
+        normalUser,
+        attachmentsDb,
+      );
+      expect(result).toBe(true);
+      expect(mockCouchDBService.get).toHaveBeenCalledWith(
+        entityDb,
+        attachmentDoc._id,
+      );
+
+      const deniedEntityDoc: DatabaseDocument = {
+        _id: 'Aser:someId',
+        _rev: 'someRev',
+        x: false,
+      };
+      jest
+        .spyOn(mockCouchDBService, 'get')
+        .mockReturnValue(of(deniedEntityDoc));
+      const result2 = await service.isAllowedTo(
+        'read',
+        attachmentDoc,
+        normalUser,
+        attachmentsDb,
+      );
+      expect(result2).toBe(false);
+    },
+  );
+
+  it('should refuse to decide for a database name CouchDB would decode differently', async () => {
     jest
       .spyOn(mockRulesService, 'getRulesForUser')
-      .mockReturnValue([
-        { action: 'read', subject: 'Aser', conditions: { x: true } },
-      ]);
+      .mockReturnValue([{ action: 'read', subject: 'Aser' }]);
+    jest.spyOn(mockCouchDBService, 'get');
 
-    const allowedEntityDoc: DatabaseDocument = {
-      _id: 'Aser:someId',
-      _rev: 'someRev',
-      x: true,
-    };
-    jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(allowedEntityDoc));
-
-    const attachmentDoc: DatabaseDocument = {
-      _id: 'Aser:someId',
-      _rev: 'attRev',
-    };
-
-    const result = await service.isAllowedTo(
-      'read',
-      attachmentDoc,
-      normalUser,
-      'app-attachments',
-    );
-    expect(result).toBe(true);
-    expect(mockCouchDBService.get).toHaveBeenCalledWith(
-      'app',
-      attachmentDoc._id,
-    );
-
-    const deniedEntityDoc: DatabaseDocument = {
-      _id: 'Aser:someId',
-      _rev: 'someRev',
-      x: false,
-    };
-    jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(deniedEntityDoc));
-    const result2 = await service.isAllowedTo(
-      'read',
-      attachmentDoc,
-      normalUser,
-      'app-attachments',
-    );
-    expect(result2).toBe(false);
+    await expect(
+      service.isAllowedTo(
+        'read',
+        { _id: 'Aser:someId' },
+        normalUser,
+        'app%2Dattachments',
+      ),
+    ).rejects.toThrow(BadRequestException);
+    expect(mockCouchDBService.get).not.toHaveBeenCalled();
   });
 
   describe('ability caching', () => {
