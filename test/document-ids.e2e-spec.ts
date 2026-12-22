@@ -68,7 +68,15 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
         await send(method, url, auth).expect(400);
 
         for (const forwarded of couchRequests()) {
-          expect(forwarded).toMatch(/^GET \/app\/(Note|Child)%3A1$/);
+          expect(forwarded).toMatch(
+            /^(GET \/app\/(Note|Child)%3A1|POST \/app\/_all_docs\?include_docs=true)$/,
+          );
+        }
+        // an entity lookup in bulk reads only the checked entity
+        for (const lookup of ctx.couch.requestsFor('POST', '/app/_all_docs')) {
+          expect(lookup.body).toEqual({
+            keys: [expect.stringMatching(/^(Note|Child):1$/)],
+          });
         }
       },
     );
