@@ -79,17 +79,21 @@ describe('AttachmentController', () => {
     (controller.proxy as any) = () => undefined;
     jest.spyOn(controller, 'proxy');
 
+    // CouchDB would decode a raw `+` to a space, i.e. another document
+    const request = { url: '/db/Child+1/photo.jpg?rev=1' } as any;
+
     await controller.createAttachment(
       'db',
-      'docId',
-      'prop',
+      'Child+1',
+      'photo.jpg',
       { rev: '1' },
       user,
-      undefined as any,
+      request,
       undefined as any,
     );
 
     expect(controller.proxy).toHaveBeenCalled();
+    expect(request.url).toBe('/db/Child%2B1/photo.jpg?rev=1');
     controller.proxy = undefined as any;
   });
 
@@ -118,7 +122,7 @@ describe('AttachmentController', () => {
       'docId',
       'prop',
       user,
-      undefined as any,
+      { url: '/db/docId/prop' } as any,
       undefined as any,
     );
 
@@ -152,7 +156,7 @@ describe('AttachmentController', () => {
       user,
     );
 
-    expect(mockCouchDB.delete).toHaveBeenCalledWith('db', 'docId/prop', {
+    expect(mockCouchDB.delete).toHaveBeenCalledWith('db', ['docId', 'prop'], {
       rev: '1-rev',
     });
   });
