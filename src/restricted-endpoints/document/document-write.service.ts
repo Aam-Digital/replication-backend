@@ -89,26 +89,27 @@ export class DocumentWriteService {
       return result;
     }
 
-    // Updating
+    // Updating, or deleting with `_deleted`
+    const action = document._deleted ? 'delete' : 'update';
     if (
-      !(await this.permissionService.isAllowedTo(
-        'update',
-        existingDoc,
-        user,
-        db,
-      ))
+      !(await this.permissionService.isAllowedTo(action, existingDoc, user, db))
     ) {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
     }
+    // Clients create an attachments doc with a PUT, but then only change it one file
+    // at a time through the attachment endpoint: a PUT would drop its other files.
     if (isAttachmentsDb(db)) {
       this.refuseAttachmentsDocUpdate(document, ifMatch);
     }
 
-    const finalDoc = this.applyPermissions(
-      this.permissionService.getAbilityFor(user),
-      existingDoc,
-      document,
-    );
+    // Field restrictions only apply to updates: they would drop `_deleted`.
+    const finalDoc = document._deleted
+      ? document
+      : this.applyPermissions(
+          this.permissionService.getAbilityFor(user),
+          existingDoc,
+          document,
+        );
     if (ifMatch) {
       document._rev = ifMatch;
     }
@@ -120,11 +121,14 @@ export class DocumentWriteService {
           existingDoc: beforeDoc,
           newDoc: finalDoc,
           newRev: result.rev,
-          operation: 'update',
+          operation: action,
         },
       ],
       user,
     );
+    if (document._deleted) {
+      await this.attachmentCleanupService.cleanupForDeletedDocs(db, [docId]);
+    }
     return result;
   }
 
