@@ -131,7 +131,8 @@ export class BulkDocEndpointsController {
     @User() user: UserInfo,
     @Res() res: Response,
   ): Promise<void> {
-    const isPermitted = this.bulkDocumentService.findDocFilter(user);
+    const permittedDocs = (docs: DatabaseDocument[]) =>
+      this.bulkDocumentService.permittedFindDocs(user, db, docs);
     body.limit = body.limit ?? 25;
     delete body.skip;
 
@@ -141,7 +142,7 @@ export class BulkDocEndpointsController {
         db,
         body,
         body.limit,
-        isPermitted,
+        permittedDocs,
         stream,
       );
       await stream.finish(bookmark);
@@ -173,7 +174,7 @@ export class BulkDocEndpointsController {
     db: string,
     body: { bookmark?: string; [key: string]: unknown },
     requestedLimit: number,
-    isPermitted: (doc: DatabaseDocument) => boolean,
+    permittedDocs: (docs: DatabaseDocument[]) => Promise<DatabaseDocument[]>,
     stream: FindResponseStream,
   ): Promise<string> {
     let bookmark = body.bookmark;
@@ -194,7 +195,7 @@ export class BulkDocEndpointsController {
         }),
       );
 
-      const allPermitted = response.docs.filter(isPermitted);
+      const allPermitted = await permittedDocs(response.docs);
 
       if (allPermitted.length > remaining) {
         // The batch has more permitted docs than needed. Re-fetch with a limit
@@ -212,7 +213,7 @@ export class BulkDocEndpointsController {
           }),
         );
         await stream.writeDocs(
-          exact.docs.filter(isPermitted).slice(0, remaining),
+          (await permittedDocs(exact.docs)).slice(0, remaining),
         );
         bookmark = exact.bookmark;
         break;
@@ -272,7 +273,7 @@ export class BulkDocEndpointsController {
     await streamFilteredJsonArray(
       source,
       'results',
-      this.bulkDocumentService.bulkGetResultMapper(user),
+      this.bulkDocumentService.bulkGetResultMapper(user, db),
       res,
     );
   }
@@ -302,7 +303,7 @@ export class BulkDocEndpointsController {
       body,
       queryParams,
     );
-    await this.streamAllDocs(source, user, res);
+    await this.streamAllDocs(source, user, db, res);
   }
 
   @Get('/:db/_all_docs')
@@ -317,15 +318,19 @@ export class BulkDocEndpointsController {
       '_all_docs',
       queryParams,
     );
-    await this.streamAllDocs(source, user, res);
+    await this.streamAllDocs(source, user, db, res);
   }
 
-  private async streamAllDocs(source: Readable, user: UserInfo, res: Response) {
-    const isPermitted = this.bulkDocumentService.allDocsRowFilter(user);
+  private async streamAllDocs(
+    source: Readable,
+    user: UserInfo,
+    db: string,
+    res: Response,
+  ) {
     await streamFilteredJsonArray(
       source,
       'rows',
-      (row) => (isPermitted(row) ? row : undefined),
+      this.bulkDocumentService.allDocsRowMapper(user, db),
       res,
     );
   }

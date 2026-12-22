@@ -14,6 +14,8 @@ import {
   entityDbOf,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
+import { ArrayItemMapper } from '../../common/json-array-filter';
+import { AllDocsResponse } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/all-docs.dto';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../restricted-endpoints/session/user-auth.dto';
 import { DocumentRule, RulesService } from '../rules/rules.service';
@@ -81,6 +83,12 @@ function withEvaluableConditions(rule: DocumentRule): DocumentRule[] {
   }
 }
 
+/** Whether `action` is permitted on `doc`, see {@link PermissionService.checkerFor}. */
+export type PermissionCheck = (
+  action: Action,
+  doc: DatabaseDocument,
+) => boolean;
+
 export function detectDocumentType(subject: DatabaseDocument): string {
   if (!subject._id) {
     throw new Error('Cannot detect document type: missing _id');
@@ -96,6 +104,9 @@ export function detectDocumentType(subject: DatabaseDocument): string {
 @Injectable()
 export class PermissionService {
   static readonly logger = new Logger(PermissionService.name);
+
+  /** items of a streamed response checked with one entity lookup, see {@link streamMapper} */
+  static readonly ENTITY_LOOKUP_BATCH_SIZE = 100;
 
   /** safety cap to bound memory for systems with very many distinct users */
   static readonly ABILITY_CACHE_MAX_ENTRIES = 1000;
@@ -170,33 +181,105 @@ export class PermissionService {
     user: UserInfo,
     db: string,
   ): Promise<boolean> {
-    assertPlainDbName(db);
-    const userAbility = this.getAbilityFor(user);
+    const can = await this.checkerFor(user, db, [documentToAccess]);
+    return can(action, documentToAccess);
+  }
 
-    let documentForPermissionCheck: DatabaseDocument | undefined =
-      documentToAccess;
-
-    if (isAttachmentsDb(db)) {
-      // check permissions on the actual, full entity so that special condition rules can be applied
-      documentForPermissionCheck = await firstValueFrom(
-        this.couchdbService.get(entityDbOf(db), documentToAccess._id),
-      ).catch(() => undefined);
-
-      // For attachment operations, allow if user has either create OR update permission
-      // since attachments logically modify a field of the entity
-      // create/update/delete the attachment doc can happen during create/update/delete of the entity - and therefore we do have to allow any of these edit actions if the user has any one of those permissions. `read` is more sensitive than these and needs to be handled strictly
-      if (action !== 'read') {
-        return (
-          !!documentForPermissionCheck &&
-          (userAbility.can('create', documentForPermissionCheck) ||
-            userAbility.can('update', documentForPermissionCheck))
-        );
-      }
+  /**
+   * The permission check for the given docs of `db`, which every endpoint uses.
+   *
+   * A doc of an attachments db only holds the files of its entity, so the rules are
+   * evaluated on that entity (fetched here, in one request for all docs). A doc whose
+   * entity does not exist is denied. Any write to it is allowed with either `create`
+   * or `update` permission for the entity, as it changes a field of the entity;
+   * `read` is more sensitive and checked strictly.
+   */
+  async checkerFor(
+    user: UserInfo,
+    db: string,
+    docs: DatabaseDocument[],
+  ): Promise<PermissionCheck> {
+    const can = this.syncCheckerFor(user, db);
+    if (can) {
+      return can;
     }
 
-    return (
-      !!documentForPermissionCheck &&
-      userAbility.can(action, documentForPermissionCheck)
+    const ability = this.getAbilityFor(user);
+    const entities = await this.fetchEntities(entityDbOf(db), docs);
+    return (action, doc) => {
+      const entity = entities.get(doc._id!);
+      if (!entity) {
+        return false;
+      }
+      return action === 'read'
+        ? ability.can('read', entity)
+        : ability.can('create', entity) || ability.can('update', entity);
+    };
+  }
+
+  /**
+   * {@link checkerFor} where it needs no lookups, i.e. for all but attachments dbs.
+   */
+  private syncCheckerFor(
+    user: UserInfo,
+    db: string,
+  ): PermissionCheck | undefined {
+    assertPlainDbName(db);
+    if (isAttachmentsDb(db)) {
+      return undefined;
+    }
+    const ability = this.getAbilityFor(user);
+    return (action, doc) => ability.can(action, doc);
+  }
+
+  /**
+   * {@link checkerFor} for the items of a streamed response, with `docsOf` an item.
+   * Items of a db that needs lookups are mapped in batches, one lookup each.
+   */
+  streamMapper<T>(
+    user: UserInfo,
+    db: string,
+    docsOf: (item: T) => DatabaseDocument[],
+    mapItem: (item: T, can: PermissionCheck) => unknown,
+  ): ArrayItemMapper {
+    const can = this.syncCheckerFor(user, db);
+    if (can) {
+      return (item: T) => mapItem(item, can);
+    }
+    return {
+      batchSize: PermissionService.ENTITY_LOOKUP_BATCH_SIZE,
+      mapBatch: async (items: T[]) => {
+        const can = await this.checkerFor(user, db, items.flatMap(docsOf));
+        return items.map((item) => mapItem(item, can));
+      },
+    };
+  }
+
+  /** The existing (not deleted) docs of `db` with the ids of `docs`, by id. */
+  private async fetchEntities(
+    db: string,
+    docs: DatabaseDocument[],
+  ): Promise<Map<string, DatabaseDocument>> {
+    const keys = [
+      ...new Set(docs.map((doc) => doc._id).filter((id) => id !== undefined)),
+    ];
+    const entities = new Map<string, DatabaseDocument>();
+    if (keys.length === 0) {
+      return entities;
+    }
+    const response = await firstValueFrom(
+      this.couchdbService.post<AllDocsResponse>(
+        db,
+        '_all_docs',
+        { keys },
+        { include_docs: true },
+      ),
     );
+    for (const row of response.rows) {
+      if (row.doc) {
+        entities.set(row.id, row.doc);
+      }
+    }
+    return entities;
   }
 }

@@ -6,7 +6,10 @@ import { firstValueFrom, of } from 'rxjs';
 import { BulkDocumentService } from './bulk-document.service';
 import { BulkGetResponse, BulkGetResult } from './couchdb-dtos/bulk-get.dto';
 import { AllDocsResponse } from './couchdb-dtos/all-docs.dto';
-import { BulkDocsRequest } from './couchdb-dtos/bulk-docs.dto';
+import {
+  BulkDocsRequest,
+  DatabaseDocument,
+} from './couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../session/user-auth.dto';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
 import { authGuardMockProviders } from '../../../auth/auth-guard-mock.providers';
@@ -28,8 +31,8 @@ describe('BulkDocEndpointsController', () => {
     documentFilter = {
       handleBulkDocs: jest.fn(),
       bulkGetResultMapper: jest.fn(),
-      allDocsRowFilter: jest.fn(),
-      findDocFilter: jest.fn(),
+      allDocsRowMapper: jest.fn(),
+      permittedFindDocs: jest.fn(),
     } as any;
 
     const module: TestingModule = await Test.createTestingModule({
@@ -70,6 +73,13 @@ describe('BulkDocEndpointsController', () => {
     return Readable.from([JSON.stringify(response)]);
   }
 
+  /** `_find` permits the docs matching `isPermitted`. */
+  function stubFindFilter(isPermitted: (doc: DatabaseDocument) => boolean) {
+    jest
+      .spyOn(documentFilter, 'permittedFindDocs')
+      .mockImplementation(async (_user, _db, docs) => docs.filter(isPermitted));
+  }
+
   it('should be defined', () => {
     expect(controller).toBeDefined();
   });
@@ -99,7 +109,7 @@ describe('BulkDocEndpointsController', () => {
       { docs: [] },
       {},
     );
-    expect(documentFilter.bulkGetResultMapper).toHaveBeenCalledWith(user);
+    expect(documentFilter.bulkGetResultMapper).toHaveBeenCalledWith(user, 'db');
     expect(body()).toEqual({
       results: [{ id: 'permittedID', docs: [{ ok: { _id: 'permittedID' } }] }],
     });
@@ -118,13 +128,13 @@ describe('BulkDocEndpointsController', () => {
       .spyOn(mockCouchDBService, 'postStream')
       .mockResolvedValue(asStream(allDocsResponse));
     jest
-      .spyOn(documentFilter, 'allDocsRowFilter')
-      .mockReturnValue((row) => row.id === 'permittedID');
+      .spyOn(documentFilter, 'allDocsRowMapper')
+      .mockReturnValue((row) => (row.id === 'permittedID' ? row : undefined));
     const { res, body } = createMockResponse();
 
     await controller.allDocs('db', {}, user, { keys: [] }, res);
 
-    expect(documentFilter.allDocsRowFilter).toHaveBeenCalledWith(user);
+    expect(documentFilter.allDocsRowMapper).toHaveBeenCalledWith(user, 'db');
     expect(body()).toEqual({
       total_rows: 10,
       offset: 0,
@@ -138,7 +148,9 @@ describe('BulkDocEndpointsController', () => {
       .mockResolvedValue(
         asStream({ total_rows: 1, offset: 0, rows: [{ id: 'x' }] }),
       );
-    jest.spyOn(documentFilter, 'allDocsRowFilter').mockReturnValue(() => true);
+    jest
+      .spyOn(documentFilter, 'allDocsRowMapper')
+      .mockReturnValue((row) => row);
     const { res, body } = createMockResponse();
 
     await controller.allDocsGet('db', { include_docs: 'true' }, user, res);
@@ -158,9 +170,7 @@ describe('BulkDocEndpointsController', () => {
         bookmark: 'bm1',
       }),
     );
-    jest
-      .spyOn(documentFilter, 'findDocFilter')
-      .mockReturnValue((doc) => doc._id === 'Report:1');
+    stubFindFilter((doc) => doc._id === 'Report:1');
     const { res, body } = createMockResponse();
 
     await controller.find('db', { selector: {} }, user, res);
@@ -194,9 +204,7 @@ describe('BulkDocEndpointsController', () => {
       .spyOn(mockCouchDBService, 'post')
       .mockReturnValueOnce(of(batch1))
       .mockReturnValueOnce(of(batch2));
-    jest
-      .spyOn(documentFilter, 'findDocFilter')
-      .mockReturnValue((doc) => !!doc._id?.startsWith('Permitted'));
+    stubFindFilter((doc) => !!doc._id?.startsWith('Permitted'));
     const { res, body } = createMockResponse();
 
     await controller.find('db', { selector: {}, limit: 5 }, user, res);
@@ -217,7 +225,7 @@ describe('BulkDocEndpointsController', () => {
     jest
       .spyOn(mockCouchDBService, 'post')
       .mockReturnValue(of({ docs: [{ _id: 'Report:1' }], bookmark: 'bm1' }));
-    jest.spyOn(documentFilter, 'findDocFilter').mockReturnValue(() => false);
+    stubFindFilter(() => false);
     const { res, body } = createMockResponse();
 
     await controller.find('db', { selector: {}, limit: 10 }, user, res);
@@ -255,9 +263,7 @@ describe('BulkDocEndpointsController', () => {
       .spyOn(mockCouchDBService, 'post')
       .mockReturnValueOnce(of(overflowBatch))
       .mockReturnValueOnce(of(exactBatch));
-    jest
-      .spyOn(documentFilter, 'findDocFilter')
-      .mockReturnValue((doc) => !!doc._id?.startsWith('P'));
+    stubFindFilter((doc) => !!doc._id?.startsWith('P'));
     const { res, body } = createMockResponse();
 
     await controller.find('db', { selector: {}, limit: 2 }, user, res);

@@ -473,6 +473,44 @@ describe('ChangesController', () => {
     expect(res.lostPermissions).toEqual([]);
   });
 
+  it('should check the changes of an attachments db against their entities', async () => {
+    getRulesSpy.mockReturnValue([
+      { subject: 'Child', action: 'read' },
+      {
+        subject: 'Child',
+        action: 'read',
+        inverted: true,
+        conditions: { private: true },
+      },
+    ]);
+    const attachments = ['Child:1', 'Child:2', 'Child:3'].map((_id) => ({
+      _id,
+      _attachments: { photo: { stub: true } },
+    }));
+    getSpy.mockReturnValue(createChanges(attachments));
+    // Child:3 has no entity
+    mockCouchdbService.post = jest.fn(() =>
+      of({
+        rows: [
+          { id: 'Child:1', doc: { _id: 'Child:1', private: false } },
+          { id: 'Child:2', doc: { _id: 'Child:2', private: true } },
+          { key: 'Child:3', error: 'not_found' },
+        ],
+      }),
+    ) as any;
+
+    const res = await runChanges('app-attachments', user);
+
+    expect(res.results.map((r) => r.id)).toEqual(['Child:1']);
+    expect(res.lostPermissions).toEqual(['Child:2', 'Child:3']);
+    expect(mockCouchdbService.post).toHaveBeenCalledWith(
+      'app',
+      '_all_docs',
+      { keys: ['Child:1', 'Child:2', 'Child:3'] },
+      { include_docs: true },
+    );
+  });
+
   function createChanges(
     docs: DatabaseDocument[],
     pending = 0,

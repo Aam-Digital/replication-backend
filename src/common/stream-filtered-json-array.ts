@@ -3,7 +3,11 @@ import { Response } from 'express';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { ClientDisconnectedError } from './client-disconnected.error';
-import { JsonArrayFilterTransform, jsonTokenParser } from './json-array-filter';
+import {
+  ArrayItemMapper,
+  JsonArrayFilterTransform,
+  jsonTokenParser,
+} from './json-array-filter';
 
 const logger = new Logger('StreamFilteredJsonArray');
 
@@ -19,7 +23,7 @@ const logger = new Logger('StreamFilteredJsonArray');
 export async function streamFilteredJsonArray(
   source: Readable,
   arrayField: string,
-  mapItem: (item: any) => unknown,
+  mapItem: ArrayItemMapper,
   res: Response,
 ): Promise<void> {
   res.status(200);
