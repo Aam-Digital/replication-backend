@@ -25,7 +25,8 @@ export interface AuditEntry {
 
   /**
    * The document as written (the "after" side of the diff). For a delete this
-   * is the existing doc marked `_deleted`.
+   * is the submitted doc with `_deleted`, or for a DELETE request (which has no
+   * body) the existing doc marked `_deleted`.
    */
   newDoc: DatabaseDocument;
 

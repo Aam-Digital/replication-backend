@@ -27,6 +27,7 @@ import {
   DocSuccess,
 } from '../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { QueryParams } from '../replication/bulk-document/couchdb-dtos/document.dto';
+import { requiredAction } from '../replication/bulk-document/bulk-document.service';
 
 /**
  * Performs single-document writes (PUT / DELETE) against CouchDB, enforcing
@@ -67,40 +68,39 @@ export class DocumentWriteService {
     // place into the final doc, which would otherwise corrupt the audit diff.
     const beforeDoc = existingDoc ? structuredClone(existingDoc) : undefined;
 
-    if (!existingDoc) {
-      // Creating
-      if (
-        !(await this.permissionService.isAllowedTo(
-          'create',
-          document,
-          user,
-          db,
-        ))
-      ) {
-        throw new UnauthorizedException(
-          'unauthorized',
-          'User is not permitted',
-        );
-      }
+    const action = requiredAction(document, existingDoc);
+    if (
+      !(await this.permissionService.isAllowedTo(
+        action,
+        existingDoc ?? document,
+        user,
+        db,
+      ))
+    ) {
+      throw new UnauthorizedException('unauthorized', 'User is not permitted');
+    }
 
+    if (!existingDoc) {
+      // Creating, or writing a deletion for a doc that is missing or already deleted
       const result = await firstValueFrom(
         this.couchdbService.put(db, document),
       );
       await this.auditService.record(
         db,
-        [{ newDoc: document, newRev: result.rev, operation: 'create' }],
+        [
+          {
+            newDoc: document,
+            newRev: result.rev,
+            operation: document._deleted ? 'delete' : 'create',
+          },
+        ],
         user,
       );
       return result;
     }
 
     // Updating, or deleting with `_deleted`
-    const action = document._deleted ? 'delete' : 'update';
-    if (
-      !(await this.permissionService.isAllowedTo(action, existingDoc, user, db))
-    ) {
-      throw new UnauthorizedException('unauthorized', 'User is not permitted');
-    }
+
     // Clients create an attachments doc with a PUT, but then only change it one file
     // at a time through the attachment endpoint: a PUT would drop its other files.
     if (isAttachmentsDb(db)) {
@@ -108,13 +108,14 @@ export class DocumentWriteService {
     }
 
     // Field restrictions only apply to updates: they would drop `_deleted`.
-    const finalDoc = document._deleted
-      ? document
-      : this.applyPermissions(
-          this.permissionService.getAbilityFor(user),
-          existingDoc,
-          document,
-        );
+    const finalDoc =
+      action === 'delete'
+        ? document
+        : this.applyPermissions(
+            this.permissionService.getAbilityFor(user),
+            existingDoc,
+            document,
+          );
     // The merged doc has the current rev, which would hide a conflict from CouchDB.
     finalDoc._rev = document._rev;
     const result = await firstValueFrom(this.couchdbService.put(db, finalDoc));
@@ -130,7 +131,7 @@ export class DocumentWriteService {
       ],
       user,
     );
-    if (document._deleted) {
+    if (action === 'delete') {
       await this.attachmentCleanupService.cleanupForDeletedDocs(db, [docId]);
     }
     return result;

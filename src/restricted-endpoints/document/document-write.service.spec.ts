@@ -220,6 +220,16 @@ describe('PUT with _deleted', () => {
       );
     },
   );
+
+  it('needs create permission but is audited as a deletion if there is no current doc', async () => {
+    const ability = makeAbility([{ subject: 'Child', action: 'create' }]);
+    const { service, audit } = makeService({ ability });
+
+    await put(service);
+
+    const entry = audit.record.mock.calls[0][1][0];
+    expect(entry.operation).toBe('delete');
+  });
 });
 
 it.each([
