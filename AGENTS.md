@@ -60,3 +60,10 @@ attacking the boilerplate, not just the test count:
   the specific behavior a suspect test claims to cover (e.g. widen a strict
   equality check, flip a boolean) and confirm the expected tests fail, then
   revert. A test that stays green either way isn't covering what its name says.
+
+## Reviewing Pull Requests
+
+Use the `review-pull-request` skill in `.claude/skills/`. Its workflow is shared and kept in the
+ndb-core repository (a deliberate exception to the rule above); the checks for this repository are in
+[`patterns.md`](.claude/skills/review-pull-request/patterns.md). Add a problem there when reviews
+find it repeatedly, but no security gap before its fix is rolled out.
