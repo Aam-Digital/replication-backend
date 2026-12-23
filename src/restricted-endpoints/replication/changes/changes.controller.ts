@@ -37,6 +37,13 @@ import { DocumentFilterService } from '../document-filter/document-filter.servic
 export const INTERNAL_LIMIT_MULTIPLIER = 5;
 
 /**
+ * Lower bound for the number of rows requested from CouchDB in a single
+ * round-trip, so that a small client limit does not need many of them to get
+ * past rows the user may not read. Only used for view queries.
+ */
+export const MIN_INTERNAL_LIMIT = 100;
+
+/**
  * Maximum time (ms) to spend iterating through CouchDB changes before
  * returning a partial response. Browsers (Chrome in particular) abort idle
  * HTTP connections after ~10 s with ERR_NETWORK_CHANGED, so we must respond

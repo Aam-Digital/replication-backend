@@ -134,7 +134,7 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
         '/app/_design/x/_view/..%2F..%2F..%2F_users',
         'user',
         404,
-        'GET /app/_design/x/_view/..%2F..%2F..%2F_users',
+        'GET /app/_design/x/_view/..%2F..%2F..%2F_users?include_docs=true',
       ],
       [
         'get',

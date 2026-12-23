@@ -3,6 +3,7 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  HttpException,
   Logger,
   Param,
   Put,
@@ -19,13 +20,11 @@ import { ClientDisconnectedError } from '../../common/client-disconnected.error'
 import { JsonArrayResponseStream } from '../../common/json-array-response-stream';
 import { streamFilteredJsonArray } from '../../common/stream-filtered-json-array';
 import { CouchdbPath, CouchdbService } from '../../couchdb/couchdb.service';
-import {
-  PermissionCheck,
-  PermissionService,
-} from '../../permissions/permission/permission.service';
+import { PermissionService } from '../../permissions/permission/permission.service';
 import {
   INTERNAL_LIMIT_MULTIPLIER,
   MAX_INTERNAL_LIMIT,
+  MIN_INTERNAL_LIMIT,
 } from '../replication/changes/changes.controller';
 import {
   DatabaseDocument,
@@ -130,11 +129,14 @@ export class DesignDocumentController {
   /**
    * Query a CouchDB view and filter the results based on user permissions.
    *
-   * Proxies the request to CouchDB and streams the rows back, filtering out
-   * any documents that the user is not permitted to read.
+   * Proxies the request to CouchDB and streams back the rows of documents that
+   * the user is permitted to read. For this check the documents are always
+   * requested from CouchDB, and left out of the response unless the client asked
+   * for them. Reduced results belong to no single document, so they are only
+   * available to users who may read everything in the database.
    *
-   * When a valid `limit` is given together with `include_docs=true`, the backend
-   * might request more docs than `limit` in order to find `limit` permitted docs.
+   * When a valid `limit` is given, the backend might request more rows than
+   * `limit` in order to find `limit` permitted ones.
    * To query further pages the frontend should then use the returned `offset`,
    * set `skip = offset + limit` and omit `startkey` in order to fetch the next
    * page of docs.
@@ -157,26 +159,37 @@ export class DesignDocumentController {
     @Res() res: Response,
   ): Promise<void> {
     const viewPath: CouchdbPath = [`_design/${designName}`, '_view', viewName];
-    const includeDocs =
-      queryParams.include_docs === 'true' || queryParams.include_docs === true;
-    const limit = this.parseInt(queryParams.limit, 1);
-
-    if (!includeDocs || limit === undefined) {
+    if (this.permissionService.canReadAll(user, db)) {
       const source = await this.couchdbService.getStream(
         db,
         viewPath,
         queryParams,
       );
+      await streamFilteredJsonArray(source, 'rows', (row) => row, res);
+      return;
+    }
+
+    const includeDocs = isTrue(queryParams.include_docs);
+    const params: ViewQueryParams = { ...queryParams, include_docs: 'true' };
+    if (!includeDocs) {
+      // do not load files for docs that are left out of the response
+      delete params.attachments;
+    }
+    const permittedRows = (rows: ViewResponseRow[]) =>
+      this.permittedRows(user, db, rows, includeDocs);
+    const limit = this.parseInt(queryParams.limit, 1);
+
+    if (limit === undefined) {
+      const source = await this.couchdbService
+        .getStream(db, viewPath, params)
+        .catch(refuseReducedResult);
       await streamFilteredJsonArray(
         source,
         'rows',
-        this.permissionService.streamMapper(
-          user,
-          db,
-          (row: ViewResponseRow) => (row?.doc ? [row.doc] : []),
-          (row, can) =>
-            !includeDocs || isPermittedRow(row, can) ? row : undefined,
-        ),
+        {
+          batchSize: PermissionService.ENTITY_LOOKUP_BATCH_SIZE,
+          mapBatch: permittedRows,
+        },
         res,
       );
       return;
@@ -188,10 +201,10 @@ export class DesignDocumentController {
       const { total_rows, offset } = await this.streamPermittedViewRows(
         db,
         viewPath,
-        queryParams,
+        params,
         skip,
         limit,
-        (rows) => this.viewRowFilter(user, db, rows),
+        permittedRows,
         stream,
       );
       await stream.finish(total_rows, offset);
@@ -230,9 +243,9 @@ export class DesignDocumentController {
     queryParams: ViewQueryParams,
     skip: number,
     limit: number,
-    rowFilterFor: (
+    permittedRows: (
       rows: ViewResponseRow[],
-    ) => Promise<(row: ViewResponseRow) => boolean>,
+    ) => Promise<(ViewResponseRow | undefined)[]>,
     stream: ViewResponseStream,
   ): Promise<{ total_rows: number; offset: number }> {
     const baseParams: ViewQueryParams = { ...queryParams };
@@ -248,7 +261,7 @@ export class DesignDocumentController {
     while (permittedCollected < limit && !stream.isClosed) {
       const remaining = limit - permittedCollected;
       const internalLimit = Math.min(
-        remaining * INTERNAL_LIMIT_MULTIPLIER,
+        Math.max(remaining * INTERNAL_LIMIT_MULTIPLIER, MIN_INTERNAL_LIMIT),
         MAX_INTERNAL_LIMIT,
       );
 
@@ -258,7 +271,7 @@ export class DesignDocumentController {
           skip: skip + rawExamined,
           limit: internalLimit,
         }),
-      );
+      ).catch(refuseReducedResult);
 
       if (firstBatch) {
         total_rows = response.total_rows ?? 0;
@@ -266,12 +279,12 @@ export class DesignDocumentController {
         firstBatch = false;
       }
 
-      const rows = response.rows;
-      const isPermitted = await rowFilterFor(rows);
+      // one entry per examined row, `undefined` for a denied one
+      const rows = await permittedRows(response.rows);
       let permittedInBatch = 0;
       let cutoffIndex = -1;
       for (let i = 0; i < rows.length; i++) {
-        if (isPermitted(rows[i])) {
+        if (rows[i]) {
           permittedInBatch++;
           if (permittedCollected + permittedInBatch === limit) {
             cutoffIndex = i;
@@ -284,14 +297,14 @@ export class DesignDocumentController {
         // Enough permitted rows were found partway through this batch: stop
         // exactly here so `rawExamined` reflects only what was needed.
         await stream.writeRows(
-          rows.slice(0, cutoffIndex + 1).filter(isPermitted),
+          rows.slice(0, cutoffIndex + 1).filter((row) => row !== undefined),
         );
         rawExamined += cutoffIndex + 1;
         permittedCollected = limit;
         break;
       }
 
-      await stream.writeRows(rows.filter(isPermitted));
+      await stream.writeRows(rows.filter((row) => row !== undefined));
       rawExamined += rows.length;
       permittedCollected += permittedInBatch;
 
@@ -304,17 +317,44 @@ export class DesignDocumentController {
     };
   }
 
-  private async viewRowFilter(
+  /**
+   * Map each row to what the user may see of it, or `undefined` if nothing.
+   *
+   * Both the document a row belongs to and the document returned with it (which
+   * can be another one, see {@link returnsOwnDoc}) must be readable.
+   */
+  private async permittedRows(
     user: UserInfo,
     db: string,
     rows: ViewResponseRow[],
-  ): Promise<(row: ViewResponseRow) => boolean> {
+    includeDocs: boolean,
+  ): Promise<(ViewResponseRow | undefined)[]> {
+    const fetchedDocs = await this.permissionService.fetchExistingDocs(
+      db,
+      rows
+        .filter((row) => row.id && !returnsOwnDoc(row))
+        .map((row) => ({ _id: row.id })),
+    );
+    const ownDocOf = (row: ViewResponseRow) =>
+      returnsOwnDoc(row) ? row.doc : fetchedDocs.get(row.id);
+
     const can = await this.permissionService.checkerFor(
       user,
       db,
-      rows.flatMap((row) => (row?.doc ? [row.doc] : [])),
+      rows.flatMap((row) => [ownDocOf(row), row.doc].filter((doc) => !!doc)),
     );
-    return (row) => isPermittedRow(row, can);
+    const canRead = (doc?: DatabaseDocument | null) =>
+      !!doc && can('read', doc);
+
+    return rows.map((row) => {
+      if (!canRead(ownDocOf(row))) {
+        return undefined;
+      }
+      if (!includeDocs) {
+        return { ...row, doc: undefined };
+      }
+      return canRead(row.doc) ? row : undefined;
+    });
   }
 
   private parseInt(value: unknown, min = 0): number | undefined {
@@ -324,6 +364,33 @@ export class DesignDocumentController {
   }
 }
 
-function isPermittedRow(row: ViewResponseRow, can: PermissionCheck): boolean {
-  return !!row?.doc && can('read', row.doc);
+/** Read a boolean query parameter like CouchDB: in any casing, the last one counts. */
+function isTrue(param: unknown): boolean {
+  return String([param].flat().at(-1)).toLowerCase() === 'true';
+}
+
+/**
+ * Whether `row.doc` is the current version of the document the row belongs to.
+ * With an `_id` or `_rev` in the row's value, CouchDB returns that document or
+ * revision instead.
+ */
+function returnsOwnDoc(row: ViewResponseRow): boolean {
+  return !!row.doc && row.doc._id === row.id && !row.value?._rev;
+}
+
+/**
+ * CouchDB rejects `include_docs` for a result that would be reduced, which also
+ * covers views that are reduced by default. Tell the client the actual reason.
+ */
+function refuseReducedResult(error: unknown): never {
+  if (
+    error instanceof HttpException &&
+    error.getStatus() === 400 &&
+    JSON.stringify(error.getResponse()).includes('invalid for reduce')
+  ) {
+    throw new ForbiddenException(
+      'Reduced view results need permission to read all documents, use reduce=false to query single rows',
+    );
+  }
+  throw error;
 }
