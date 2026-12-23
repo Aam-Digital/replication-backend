@@ -1,9 +1,9 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { Request } from 'express';
-import { assertPlainDbName } from './attachment-cleanup.service';
 import {
   assertAttachmentsDocumentId,
   assertDocumentId,
+  assertPlainDbName,
 } from './couchdb.service';
 
 /**

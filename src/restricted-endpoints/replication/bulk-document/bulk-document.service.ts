@@ -18,12 +18,14 @@ import {
 } from '../../../permissions/permission/permission.service';
 import { firstValueFrom } from 'rxjs';
 import { ArrayItemMapper } from '../../../common/json-array-filter';
-import { CouchdbService } from '../../../couchdb/couchdb.service';
+import {
+  assertPlainDbName,
+  CouchdbService,
+} from '../../../couchdb/couchdb.service';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 import { AuditService } from '../../../audit/audit.service';
 import {
   AttachmentCleanupService,
-  assertPlainDbName,
   isAttachmentsDb,
 } from '../../../couchdb/attachment-cleanup.service';
 

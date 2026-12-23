@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
-import { CouchdbService, invalidPathPart } from './couchdb.service';
+import { CouchdbService } from './couchdb.service';
 import { AllDocsResponse } from '../restricted-endpoints/replication/bulk-document/couchdb-dtos/all-docs.dto';
 import {
   BulkDocsRequest,
@@ -23,22 +23,6 @@ export function isAttachmentsDb(db: string): boolean {
 /** The database holding the entities whose files are stored in `attachmentsDb`. */
 export function entityDbOf(attachmentsDb: string): string {
   return attachmentsDb.replace(/-attachments$/, '');
-}
-
-/**
- * CouchDB's rule for database names, without `/`. Names starting with `_` are system
- * databases or server endpoints.
- */
-const PLAIN_DB_NAME = /^[a-z][a-z0-9_$()+-]*$/;
-
-/**
- * Reject anything but the regular name of a database. {@link isAttachmentsDb} and the
- * permission checks compare names literally, so they rely on this.
- */
-export function assertPlainDbName(db: string): void {
-  if (!PLAIN_DB_NAME.test(db)) {
-    throw invalidPathPart('illegal_database_name');
-  }
 }
 
 /**

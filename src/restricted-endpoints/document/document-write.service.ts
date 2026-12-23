@@ -8,7 +8,10 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { permittedFieldsOf } from '@casl/ability/extra';
 import { pick } from 'lodash';
-import { CouchdbService } from '../../couchdb/couchdb.service';
+import {
+  assertPlainDbName,
+  CouchdbService,
+} from '../../couchdb/couchdb.service';
 import {
   DocumentAbility,
   PermissionService,
@@ -16,7 +19,6 @@ import {
 import { AuditService } from '../../audit/audit.service';
 import {
   AttachmentCleanupService,
-  assertPlainDbName,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
 import { UserInfo } from '../session/user-auth.dto';

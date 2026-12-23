@@ -62,6 +62,22 @@ function encodeDocId(docId: string): string {
 }
 
 /**
+ * CouchDB's rule for database names, without `/`. Names starting with `_` are system
+ * databases or server endpoints.
+ */
+const PLAIN_DB_NAME = /^[a-z][a-z0-9_$()+-]*$/;
+
+/**
+ * Reject anything but the regular name of a database. The checks for attachments
+ * databases and permissions compare names literally, so they rely on this.
+ */
+export function assertPlainDbName(db: string): void {
+  if (!PLAIN_DB_NAME.test(db)) {
+    throw invalidPathPart('illegal_database_name');
+  }
+}
+
+/**
  * Reject an id from a client that is not the id of a document: CouchDB reserves a
  * leading `_` for its endpoints, except for the {@link DOC_ID_PREFIXES}.
  */
@@ -94,7 +110,7 @@ function encodePathSegment(segment: string, error: string): string {
 }
 
 /** The response to an invalid database name or document id, in CouchDB's error format. */
-export function invalidPathPart(error: string): BadRequestException {
+function invalidPathPart(error: string): BadRequestException {
   return new BadRequestException({
     error,
     reason: 'Invalid database name or document id',

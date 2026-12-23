@@ -8,9 +8,11 @@ import {
 import { $and, $nor, $not, $or, and, nor, not, or } from '@ucast/mongo2js';
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
-import { CouchdbService } from '../../couchdb/couchdb.service';
 import {
   assertPlainDbName,
+  CouchdbService,
+} from '../../couchdb/couchdb.service';
+import {
   entityDbOf,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
