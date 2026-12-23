@@ -61,6 +61,42 @@ function encodeDocId(docId: string): string {
   );
 }
 
+/**
+ * CouchDB's rule for database names, without `/`. Names starting with `_` are system
+ * databases or server endpoints.
+ */
+const PLAIN_DB_NAME = /^[a-z][a-z0-9_$()+-]*$/;
+
+/**
+ * Reject anything but the regular name of a database. The checks for attachments
+ * databases and permissions compare names literally, so they rely on this.
+ */
+export function assertPlainDbName(db: string): void {
+  if (!PLAIN_DB_NAME.test(db)) {
+    throw invalidPathPart('illegal_database_name');
+  }
+}
+
+/**
+ * Reject an id from a client that is not the id of a document: CouchDB reserves a
+ * leading `_` for its endpoints, except for the {@link DOC_ID_PREFIXES}.
+ */
+export function assertDocumentId(docId: string): void {
+  if (
+    docId.startsWith('_') &&
+    !DOC_ID_PREFIXES.some((prefix) => docId.startsWith(prefix))
+  ) {
+    throw invalidPathPart('illegal_docid');
+  }
+}
+
+/** Like {@link assertDocumentId}, for a document that holds the files of an entity. */
+export function assertAttachmentsDocumentId(docId: string): void {
+  if (docId.startsWith('_')) {
+    throw invalidPathPart('illegal_docid');
+  }
+}
+
 function encodePathSegment(segment: string, error: string): string {
   if (segment === '' || segment === '.' || segment === '..') {
     throw invalidPathPart(error);
@@ -73,7 +109,8 @@ function encodePathSegment(segment: string, error: string): string {
   }
 }
 
-function invalidPathPart(error: string) {
+/** The response to an invalid database name or document id, in CouchDB's error format. */
+function invalidPathPart(error: string): BadRequestException {
   return new BadRequestException({
     error,
     reason: 'Invalid database name or document id',

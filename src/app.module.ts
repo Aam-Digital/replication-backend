@@ -7,7 +7,7 @@ import { AdminModule } from './admin/admin.module';
 import { AuthModule } from './auth/auth.module';
 import { AppConfiguration } from './config/configuration';
 import { CouchdbModule } from './couchdb/couchdb.module';
-import { PlainDbNameGuard } from './couchdb/plain-db-name.guard';
+import { RequestPathGuard } from './couchdb/request-path.guard';
 import { RestrictedEndpointsModule } from './restricted-endpoints/restricted-endpoints.module';
 import { AuditModule } from './audit/audit.module';
 import { FeaturesModule } from './features/features.module';
@@ -26,7 +26,7 @@ import { FeaturesModule } from './features/features.module';
     FeaturesModule,
     RestrictedEndpointsModule,
   ],
-  providers: [{ provide: APP_GUARD, useClass: PlainDbNameGuard }],
+  providers: [{ provide: APP_GUARD, useClass: RequestPathGuard }],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

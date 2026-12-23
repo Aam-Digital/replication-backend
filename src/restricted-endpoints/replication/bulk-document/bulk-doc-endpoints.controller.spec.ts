@@ -282,6 +282,36 @@ describe('BulkDocEndpointsController', () => {
     expect(result.bookmark).toBe('exact-bm');
   });
 
+  it('should apply `fields` of _find itself, after filtering and paging on full docs', async () => {
+    const doc = (id: string) => ({ _id: id, name: id, other: 1 });
+    jest
+      .spyOn(mockCouchDBService, 'post')
+      .mockReturnValueOnce(
+        of({ docs: ['F:0', 'P:1', 'P:2'].map(doc), bookmark: 'wide-bm' }),
+      )
+      .mockReturnValueOnce(
+        of({ docs: ['F:0', 'P:1'].map(doc), bookmark: 'exact-bm' }),
+      );
+    stubFindFilter((d) => !!d._id?.startsWith('P') && !!d.other);
+    const { res, body } = createMockResponse();
+
+    await controller.find(
+      'db',
+      { selector: {}, limit: 1, fields: ['name'] },
+      user,
+      res,
+    );
+
+    const requests = jest
+      .mocked(mockCouchDBService.post)
+      .mock.calls.map(([, , request]) => request);
+    expect(requests).toEqual([
+      { selector: {}, limit: 5 },
+      { selector: {}, limit: 2 },
+    ]);
+    expect(body()).toEqual({ docs: [{ name: 'P:1' }], bookmark: 'exact-bm' });
+  });
+
   it('should abort the response if the upstream stream fails mid-transfer', async () => {
     const broken = new Readable({
       read() {

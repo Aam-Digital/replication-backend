@@ -1,3 +1,4 @@
+import { pick } from 'lodash';
 import express from 'express';
 import { Server } from 'http';
 import { AddressInfo, Socket } from 'net';
@@ -38,6 +39,16 @@ export class MockCouchDb {
    * (403), or a populated key map.
    */
   jwtKeysConfig: Record<string, string> | 'forbidden' | undefined = undefined;
+  /** whether /_up reports CouchDB as ready (else 404, as in maintenance mode) */
+  up = true;
+  /** `<db>/<design doc>/<view>` -> its rows, and its reduced result if it has a reduce function */
+  readonly views = new Map<
+    string,
+    {
+      rows: { id: string; key: unknown; value: unknown }[];
+      reduced?: unknown;
+    }
+  >();
   /** db name -> docId -> latest change seq */
   private readonly changeSeqs = new Map<string, Map<string, number>>();
   private readonly seqCounters = new Map<string, number>();
@@ -333,6 +344,13 @@ export class MockCouchDb {
       res.json({ couchdb: 'Welcome', version: 'mock' });
     });
 
+    this.app.get('/_up', (req, res) => {
+      if (!this.up) {
+        return res.status(404).json({ status: 'maintenance_mode' });
+      }
+      res.json({ status: 'ok' });
+    });
+
     // simulates CouchDB's server-admin-only [jwt_keys] config section, used
     // by CouchdbStartupInvariantsService's startup check
     this.app.get('/_node/_local/_config/jwt_keys', (req, res) => {
@@ -472,6 +490,41 @@ export class MockCouchDb {
     this.app.get('/:db/_all_docs', allDocsHandler);
     this.app.post('/:db/_all_docs', allDocsHandler);
 
+    this.app.get('/:db/_design/:ddoc/_view/:view', (req, res) => {
+      const { db, ddoc, view: name } = req.params;
+      const view = this.views.get(`${db}/${ddoc}/${name}`);
+      if (!view) {
+        return res.status(404).json({ error: 'not_found', reason: 'missing' });
+      }
+      // like CouchDB: the last of repeated params counts, booleans in any casing
+      const params = new URLSearchParams(req.url.split('?')[1]);
+      const last = (param: string) => params.getAll(param).at(-1);
+      const flag = (param: string) => last(param)?.toLowerCase();
+      const includeDocs = flag('include_docs') === 'true';
+
+      if (view.reduced !== undefined && flag('reduce') !== 'false') {
+        if (includeDocs) {
+          return res.status(400).json({
+            error: 'query_parse_error',
+            reason: '`include_docs` is invalid for reduce',
+          });
+        }
+        return res.json({ rows: [{ key: null, value: view.reduced }] });
+      }
+
+      const docs = this.getDb(db);
+      const skip = Number(last('skip') ?? 0);
+      const rows = view.rows
+        .slice(skip, skip + Number(last('limit') ?? Infinity))
+        .map((row) => {
+          const linkedId = (row.value as { _id?: string } | null)?._id;
+          return includeDocs
+            ? { ...row, doc: docs.get(linkedId ?? row.id) ?? null }
+            : row;
+        });
+      res.json({ total_rows: view.rows.length, offset: skip, rows });
+    });
+
     this.app.get('/:db/_local_docs', (req, res) => {
       const docs = this.getDb(req.params.db);
       const rows = [...docs.keys()]
@@ -501,7 +554,13 @@ export class MockCouchDb {
             ],
           };
         }
-        return { id, docs: [{ ok: doc }] };
+        const { _rev } = doc;
+        const [start, revId] = String(_rev).split('-');
+        const revisions =
+          req.query.revs === 'true'
+            ? { _revisions: { start: Number(start), ids: [revId] } }
+            : {};
+        return { id, docs: [{ ok: { ...doc, ...revisions } }] };
       });
       res.json({ results });
     });
@@ -518,8 +577,10 @@ export class MockCouchDb {
 
     this.app.post('/:db/_find', (req, res) => {
       const docs = this.getDb(req.params.db);
-      const selector =
-        (req.body as { selector?: Record<string, unknown> })?.selector ?? {};
+      const { selector = {}, fields = [] } = (req.body ?? {}) as {
+        selector?: Record<string, unknown>;
+        fields?: string[];
+      };
       const matches = [...docs.values()].filter(
         (doc) =>
           !doc._deleted &&
@@ -527,7 +588,11 @@ export class MockCouchDb {
             ([field, value]) => doc[field] === value,
           ),
       );
-      res.json({ docs: matches, bookmark: 'mock-bookmark' });
+      res.json({
+        // only top-level fields are supported
+        docs: fields.length > 0 ? matches.map((d) => pick(d, fields)) : matches,
+        bookmark: 'mock-bookmark',
+      });
     });
 
     this.app.post('/:db/_revs_diff', (req, res) => {
