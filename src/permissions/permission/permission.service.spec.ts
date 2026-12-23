@@ -277,7 +277,7 @@ describe('PermissionService', () => {
   });
 
   describe('on design documents', () => {
-    const designDoc: DatabaseDocument = { _id: '_design/search', _rev: '1-a' };
+    const designDoc = { _id: '_design/search', _rev: '1-a' };
     const rules: Record<string, DocumentRule[]> = {
       'write on all': [
         { action: ['read', 'create', 'update', 'delete'], subject: 'all' },
@@ -304,7 +304,7 @@ describe('PermissionService', () => {
           jest
             .spyOn(mockCouchDBService, 'post')
             .mockReturnValue(
-              of({ rows: [allDocsRowFrom([designDoc])(designDoc._id!)] }),
+              of({ rows: [allDocsRowFrom([designDoc])(designDoc._id)] }),
             );
 
           expect(
