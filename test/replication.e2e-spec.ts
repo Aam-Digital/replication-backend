@@ -431,6 +431,14 @@ describe('Replication endpoints (e2e)', () => {
         ),
       ).toEqual([{ _id: 'Event:1', title: 'open' }]);
     });
+
+    it('rejects a request without a body', async () => {
+      const res = await request(ctx.app.getHttpServer())
+        .post('/app/_find')
+        .set(...basicAuth('user', 'user-pw'))
+        .expect(400);
+      expect(res.body.error).toBe('bad_request');
+    });
   });
 
   describe('POST /:db/_revs_diff', () => {

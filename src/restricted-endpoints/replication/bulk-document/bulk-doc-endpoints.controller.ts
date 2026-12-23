@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -127,16 +128,25 @@ export class BulkDocEndpointsController {
   async find(
     @Param('db') db: string,
     @Body()
-    body: {
-      limit?: number;
-      skip?: number;
-      bookmark?: string;
-      fields?: unknown;
-      [key: string]: unknown;
-    },
+    body:
+      | {
+          limit?: number;
+          skip?: number;
+          bookmark?: string;
+          fields?: unknown;
+          [key: string]: unknown;
+        }
+      | undefined,
     @User() user: UserInfo,
     @Res() res: Response,
   ): Promise<void> {
+    if (!body) {
+      throw new BadRequestException({
+        error: 'bad_request',
+        reason: 'Request body must be a JSON object',
+      });
+    }
+
     const permittedDocs = (docs: DatabaseDocument[]) =>
       this.bulkDocumentService.permittedFindDocs(user, db, docs);
     body.limit = body.limit ?? 25;
