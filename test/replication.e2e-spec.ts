@@ -1,6 +1,11 @@
 import request from 'supertest';
 import { basicAuth, startTestApp, TestContext } from './utils/test-app';
 
+/** the doc ids of a `_bulk_get` response */
+function resultIds(res: request.Response): string[] {
+  return res.body.results.map((r: { id: string }) => r.id);
+}
+
 /**
  * E2E tests for the replication / bulk endpoints (_changes, _bulk_get,
  * _all_docs, _bulk_docs, _find), running the full AppModule against a
@@ -208,25 +213,23 @@ describe('Replication endpoints (e2e)', () => {
         request(ctx.app.getHttpServer())
           .post('/app/_bulk_get?revs=true&latest=true')
           .send({ docs });
-      const ids = (res: request.Response) =>
-        res.body.results.map((r: { id: string }) => r.id);
 
       const asUser = await bulkGet()
         .set(...basicAuth('user', 'user-pw'))
         .expect(200);
-      expect(ids(asUser)).toEqual(['Child:deleted', 'School:deleted']);
+      expect(resultIds(asUser)).toEqual(['Child:deleted', 'School:deleted']);
       expect(asUser.body.results[1].docs[0].ok).toMatchObject({
         _deleted: true,
         _revisions: expect.anything(),
       });
 
       const anonymous = await bulkGet().expect(200);
-      expect(ids(anonymous)).toEqual(['Child:deleted', 'School:deleted']);
+      expect(resultIds(anonymous)).toEqual(['Child:deleted', 'School:deleted']);
 
       const asAdmin = await bulkGet()
         .set(...basicAuth('admin', 'admin-pw'))
         .expect(200);
-      expect(ids(asAdmin)).toEqual(docs.map((d) => d.id));
+      expect(resultIds(asAdmin)).toEqual(docs.map((d) => d.id));
     });
   });
 

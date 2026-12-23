@@ -66,7 +66,8 @@ function setValueAt(
   value: unknown,
 ): void {
   for (const key of path.slice(0, -1)) {
-    target = (target[key] ??= emptyObject()) as Record<string, unknown>;
+    target[key] ??= emptyObject();
+    target = target[key] as Record<string, unknown>;
   }
   target[path[path.length - 1]] = value;
 }
