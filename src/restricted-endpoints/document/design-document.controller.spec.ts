@@ -1,6 +1,10 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { EMPTY, of } from 'rxjs';
+import { EMPTY, of, throwError } from 'rxjs';
 import { Readable, Writable } from 'stream';
 import { authGuardMockProviders } from '../../auth/auth-guard-mock.providers';
 import { CouchdbService } from '../../couchdb/couchdb.service';
@@ -190,28 +194,39 @@ describe('DesignDocumentController', () => {
   });
 
   describe('queryView (unbounded, no limit given)', () => {
-    it('should proxy view query to CouchDB', async () => {
-      jest
-        .spyOn(mockCouchDBService, 'getStream')
-        .mockResolvedValue(asStream(viewResult));
-      const { res, body } = createMockResponse();
+    it.each([
+      { key: '"Alice"' },
+      { limit: '2', skip: '1' },
+      { include_docs: 'true', limit: '2' },
+      { reduce: 'true', group: 'true' },
+    ])(
+      'should proxy %j unmodified for a user who may read everything',
+      async (queryParams) => {
+        mockPermissionService.getAbilityFor = jest.fn(() =>
+          createDocumentAbility([{ action: 'manage', subject: 'all' }]),
+        );
+        jest
+          .spyOn(mockCouchDBService, 'getStream')
+          .mockResolvedValue(asStream(viewResult));
+        const { res, body } = createMockResponse();
 
-      await controller.queryView(
-        databaseName,
-        'search_index',
-        'by_name',
-        requestingUser,
-        { key: '"Alice"' },
-        res,
-      );
+        await controller.queryView(
+          databaseName,
+          'search_index',
+          'by_name',
+          requestingUser,
+          queryParams,
+          res,
+        );
 
-      expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
-        databaseName,
-        ['_design/search_index', '_view', 'by_name'],
-        { key: '"Alice"' },
-      );
-      expect(body()).toEqual(viewResult);
-    });
+        expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
+          databaseName,
+          ['_design/search_index', '_view', 'by_name'],
+          queryParams,
+        );
+        expect(body()).toEqual(viewResult);
+      },
+    );
 
     it('should filter rows based on user permissions when include_docs is true', async () => {
       const ability = createDocumentAbility(
@@ -237,71 +252,6 @@ describe('DesignDocumentController', () => {
       const result = body();
       expect(result.rows).toHaveLength(1);
       expect(result.rows[0].id).toBe('Child:1');
-    });
-
-    it('should not filter rows when include_docs is not set', async () => {
-      jest
-        .spyOn(mockCouchDBService, 'getStream')
-        .mockResolvedValue(asStream(viewResult));
-      const { res, body } = createMockResponse();
-
-      await controller.queryView(
-        databaseName,
-        'search_index',
-        'by_name',
-        requestingUser,
-        {},
-        res,
-      );
-
-      expect(body().rows).toHaveLength(3);
-    });
-
-    it('should return all rows when user has full read access', async () => {
-      const ability = createDocumentAbility([
-        { action: 'manage', subject: 'all' },
-      ]);
-      mockPermissionService.getAbilityFor = jest.fn(() => ability);
-      jest
-        .spyOn(mockCouchDBService, 'getStream')
-        .mockResolvedValue(asStream(viewResult));
-      const { res, body } = createMockResponse();
-
-      await controller.queryView(
-        databaseName,
-        'search_index',
-        'by_name',
-        requestingUser,
-        { include_docs: 'true' },
-        res,
-      );
-
-      expect(body().rows).toHaveLength(3);
-    });
-
-    it('should pass a limit through unmodified when include_docs is not set (no filtering possible)', async () => {
-      jest
-        .spyOn(mockCouchDBService, 'getStream')
-        .mockResolvedValue(asStream({ total_rows: 3, offset: 0, rows: [] }));
-      const { res } = createMockResponse();
-
-      await controller.queryView(
-        databaseName,
-        'search_index',
-        'by_name',
-        requestingUser,
-        { limit: '2', skip: '1' },
-        res,
-      );
-
-      // no permission filtering can happen without doc content, so this
-      // stays a single, unmodified proxy call
-      expect(mockCouchDBService.getStream).toHaveBeenCalledTimes(1);
-      expect(mockCouchDBService.getStream).toHaveBeenCalledWith(
-        databaseName,
-        ['_design/search_index', '_view', 'by_name'],
-        { limit: '2', skip: '1' },
-      );
     });
 
     it('should fall back to a single unmodified call when limit is malformed', async () => {
@@ -420,14 +370,14 @@ describe('DesignDocumentController', () => {
         'search_index',
         'by_name',
         requestingUser,
-        { limit: '2', skip: '5', include_docs: 'true' },
+        { limit: '30', skip: '5', include_docs: 'true' },
         res,
       );
 
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 5, limit: 10 }, // remaining(2) * INTERNAL_LIMIT_MULTIPLIER(5)
+        { include_docs: 'true', skip: 5, limit: 150 }, // remaining(30) * INTERNAL_LIMIT_MULTIPLIER(5)
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:1', 'Child:2']);
@@ -459,12 +409,12 @@ describe('DesignDocumentController', () => {
         res,
       );
 
-      // internal limit = 2 * 5 = 10, single call at skip=0
+      // internal limit = MIN_INTERNAL_LIMIT(100), single call at skip=0
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 0, limit: 10 },
+        { include_docs: 'true', skip: 0, limit: 100 },
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:1', 'Child:3']);
@@ -475,14 +425,14 @@ describe('DesignDocumentController', () => {
 
     it('issues a follow-up internal request when a whole batch is denied', async () => {
       const deniedBatch = {
-        total_rows: 20,
+        total_rows: 102,
         offset: 0,
-        rows: Array.from({ length: 10 }, (_, i) => row(`Child:${i}`, false)),
+        rows: Array.from({ length: 100 }, (_, i) => row(`Child:${i}`, false)),
       };
       const permittedBatch = {
-        total_rows: 20,
-        offset: 10,
-        rows: [row('Child:10', true), row('Child:11', true)],
+        total_rows: 102,
+        offset: 100,
+        rows: [row('Child:100', true), row('Child:101', true)],
       };
       jest
         .spyOn(mockCouchDBService, 'get')
@@ -504,23 +454,60 @@ describe('DesignDocumentController', () => {
         1,
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 0, limit: 10 },
+        { include_docs: 'true', skip: 0, limit: 100 },
       );
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         2,
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 10, limit: 10 },
+        { include_docs: 'true', skip: 100, limit: 100 },
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual([
-        'Child:10',
-        'Child:11',
+        'Child:100',
+        'Child:101',
       ]);
-      // raw examined = 10 (denied batch) + 2 (permitted batch) = 12
-      // offset = firstBatchOffset(0) + 12 - 2 = 10
-      expect(result.offset).toBe(10);
+      // raw examined = 100 (denied batch) + 2 (permitted batch) = 102
+      // offset = firstBatchOffset(0) + 102 - 2 = 100
+      expect(result.offset).toBe(100);
     });
+
+    it.each([
+      [0, []],
+      [3, ['Child:500']],
+    ])(
+      'needs few requests for limit=1 with 500 denied rows before %d permitted ones',
+      async (permittedCount, expectedIds) => {
+        const rows = Array.from({ length: 500 + permittedCount }, (_, i) =>
+          row(`Child:${i}`, i >= 500),
+        );
+        jest
+          .spyOn(mockCouchDBService, 'get')
+          .mockImplementation((_db, _path, { skip, limit }: any) =>
+            of({
+              total_rows: rows.length,
+              offset: skip,
+              rows: rows.slice(skip, skip + limit),
+            } as any),
+          );
+        const { res, body } = createMockResponse();
+
+        await controller.queryView(
+          databaseName,
+          'search_index',
+          'by_name',
+          requestingUser,
+          { limit: '1', include_docs: 'true' },
+          res,
+        );
+
+        // 5 batches of denied rows and the one after them
+        expect(mockCouchDBService.get).toHaveBeenCalledTimes(6);
+        const result = body();
+        expect(result.rows.map((r: any) => r.id)).toEqual(expectedIds);
+        expect(result.offset).toBe(500);
+      },
+    );
 
     it('stops and returns fewer rows than limit when the view is exhausted', async () => {
       jest.spyOn(mockCouchDBService, 'get').mockReturnValue(
@@ -541,11 +528,203 @@ describe('DesignDocumentController', () => {
         res,
       );
 
-      // CouchDB returned 1 row < internal limit(25) -> exhausted after one call
+      // CouchDB returned 1 row < internal limit(100) -> exhausted after one call
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:OnlyOne']);
       expect(result.offset).toBe(0);
+    });
+  });
+
+  describe('queryView row permissions', () => {
+    const docs: Record<string, any> = Object.fromEntries(
+      [
+        { _id: 'Child:1', readable: true },
+        { _id: 'Child:2', readable: false },
+        { _id: 'Child:3', readable: true },
+      ].map((doc) => [doc._id, doc]),
+    );
+
+    beforeEach(() => {
+      mockPermissionService.getAbilityFor = jest.fn(() =>
+        createDocumentAbility(
+          [
+            {
+              action: 'read',
+              subject: 'Child',
+              conditions: { readable: true },
+            },
+          ],
+          { detectSubjectType: detectDocumentType },
+        ),
+      );
+      jest
+        .spyOn(mockCouchDBService, 'post')
+        .mockImplementation((_db, _path, body: any) =>
+          of({
+            rows: body.keys.map(allDocsRow),
+          } as any),
+        );
+    });
+
+    const allDocsRow = (key: string) =>
+      docs[key]
+        ? { id: key, key, doc: docs[key] }
+        : { key, error: 'not_found' };
+
+    const viewRow = (id: string) => ({
+      id,
+      key: id,
+      value: null,
+      doc: docs[id],
+    });
+
+    function rejectQueryWith(error: Error) {
+      jest.spyOn(mockCouchDBService, 'getStream').mockRejectedValue(error);
+      jest
+        .spyOn(mockCouchDBService, 'get')
+        .mockReturnValue(throwError(() => error));
+    }
+
+    async function query(rows: unknown[], queryParams: object) {
+      const response = { total_rows: rows.length, offset: 0, rows };
+      jest
+        .spyOn(mockCouchDBService, 'getStream')
+        .mockResolvedValue(asStream(response));
+      jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(response));
+      const { res, body } = createMockResponse();
+      await controller.queryView(
+        databaseName,
+        'search_index',
+        'by_name',
+        requestingUser,
+        queryParams as any,
+        res,
+      );
+      return body().rows;
+    }
+
+    describe.each([
+      ['unbounded', {}],
+      ['paginated', { limit: '10' }],
+    ])('%s', (_variant, page) => {
+      it.each([
+        [undefined, false],
+        ['false', false],
+        ['true', true],
+        ['TRUE', true],
+        [['false', 'True'], true],
+        [['true', 'false'], false],
+      ])(
+        'returns only rows of readable docs for include_docs=%j (with docs: %s)',
+        async (include_docs, withDocs) => {
+          const rows = ['Child:1', 'Child:2'].map(viewRow);
+          const params = include_docs === undefined ? {} : { include_docs };
+
+          expect(await query(rows, { ...page, ...params })).toEqual([
+            {
+              id: 'Child:1',
+              key: 'Child:1',
+              value: null,
+              ...(withDocs ? { doc: docs['Child:1'] } : {}),
+            },
+          ]);
+          // no lookup besides the docs CouchDB returned with the rows
+          expect(mockCouchDBService.post).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        [{ attachments: 'true' }, undefined],
+        [{ attachments: 'true', include_docs: 'true' }, 'true'],
+      ])(
+        'loads files only for docs it returns (%j)',
+        async (params, attachments) => {
+          await query([viewRow('Child:1')], { ...page, ...params });
+
+          const [[, , sentParams]] = [
+            ...jest.mocked(mockCouchDBService.get).mock.calls,
+            ...jest.mocked(mockCouchDBService.getStream).mock.calls,
+          ];
+          expect(sentParams).toMatchObject({ include_docs: 'true' });
+          expect(sentParams?.attachments).toBe(attachments);
+        },
+      );
+
+      it.each<[string, object, boolean, boolean]>([
+        // description, row, returned without docs, returned with docs
+        [
+          'another readable doc',
+          { id: 'Child:1', value: { _id: 'Child:3' }, doc: docs['Child:3'] },
+          true,
+          true,
+        ],
+        [
+          'another doc that is not readable',
+          { id: 'Child:1', value: { _id: 'Child:2' }, doc: docs['Child:2'] },
+          true,
+          false,
+        ],
+        [
+          'a readable doc, but belonging to one that is not',
+          { id: 'Child:2', value: { _id: 'Child:1' }, doc: docs['Child:1'] },
+          false,
+          false,
+        ],
+        [
+          'a readable older revision of a doc that is not',
+          {
+            id: 'Child:2',
+            value: { _rev: '1-a' },
+            doc: { _id: 'Child:2', readable: true },
+          },
+          false,
+          false,
+        ],
+        [
+          'a missing doc',
+          { id: 'Child:1', value: { _id: 'Child:9' }, doc: null },
+          true,
+          false,
+        ],
+        [
+          'no doc, belonging to a doc that does not exist anymore',
+          { id: 'Child:9', value: null, doc: null },
+          false,
+          false,
+        ],
+        ['no doc id', { key: null, value: 3 }, false, false],
+      ])(
+        'checks both docs of a row with %s',
+        async (_description, row, withoutDocs, withDocs) => {
+          expect(await query([row], page)).toHaveLength(withoutDocs ? 1 : 0);
+          expect(
+            await query([row], { ...page, include_docs: 'true' }),
+          ).toHaveLength(withDocs ? 1 : 0);
+        },
+      );
+
+      it.each([
+        ['`include_docs` is invalid for reduce', ForbiddenException],
+        ['Invalid use of grouping on a map view.', BadRequestException],
+      ])('answers the CouchDB error "%s"', async (reason, expected) => {
+        rejectQueryWith(
+          new BadRequestException({ error: 'query_parse_error', reason }),
+        );
+        const { res } = createMockResponse();
+
+        await expect(
+          controller.queryView(
+            databaseName,
+            'search_index',
+            'by_name',
+            requestingUser,
+            page,
+            res,
+          ),
+        ).rejects.toThrow(expected);
+        expect(res.headersSent).toBe(false);
+      });
     });
   });
 

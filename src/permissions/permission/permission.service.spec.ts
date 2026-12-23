@@ -276,6 +276,79 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('fetchExistingDocs', () => {
+    it.each<[string, unknown, string]>([
+      ['an empty body', '', 'string, 0 characters'],
+      ['null', null, 'null'],
+      ['an array', [1, 2, 3], 'array'],
+      ['an object without rows', {}, 'object'],
+      ['rows that are not an array', { rows: 'x' }, 'object'],
+      [
+        'an error (without exposing its reason)',
+        { error: 'timeout', reason: 'secret' },
+        'object, error: timeout',
+      ],
+    ])('fails if CouchDB answers with %s', async (_case, answer, summary) => {
+      jest.spyOn(mockCouchDBService, 'post').mockReturnValue(of(answer));
+
+      await expect(
+        service.fetchExistingDocs('app', [{ _id: 'Child:1' }]),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Lookup of existing docs returned no list of rows',
+        cause: { message: `CouchDB sent ${summary}` },
+      });
+    });
+  });
+
+  describe('canReadAll', () => {
+    const everything: DocumentRule = { action: 'manage', subject: 'all' };
+
+    it.each<[string, DocumentRule[], boolean]>([
+      ['manage all', [everything], true],
+      ['read all', [{ action: ['read', 'create'], subject: ['all'] }], true],
+      ['no rules', [], false],
+      ['update all', [{ action: 'update', subject: 'all' }], false],
+      ['read one type', [{ action: 'read', subject: 'Child' }], false],
+      [
+        'read all with conditions',
+        [{ action: 'read', subject: 'all', conditions: { public: true } }],
+        false,
+      ],
+      [
+        'read all except some docs',
+        [
+          everything,
+          {
+            action: 'read',
+            subject: 'Child',
+            inverted: true,
+            conditions: { confidential: true },
+          },
+        ],
+        false,
+      ],
+      [
+        'manage all, but not manage one type',
+        [everything, { action: 'manage', subject: 'Child', inverted: true }],
+        false,
+      ],
+      [
+        'manage all, but not change one type',
+        [
+          everything,
+          { action: ['update', 'delete'], subject: 'Child', inverted: true },
+        ],
+        true,
+      ],
+    ])('with permission to %s', (_description, rules, expected) => {
+      jest.spyOn(mockRulesService, 'getRulesForUser').mockReturnValue(rules);
+
+      expect(service.canReadAll(normalUser, 'app')).toBe(expected);
+      expect(service.canReadAll(normalUser, 'app-attachments')).toBe(false);
+    });
+  });
+
   describe('ability caching', () => {
     it('should reuse the cached ability for repeated calls with the same user', () => {
       const getRulesSpy = jest
