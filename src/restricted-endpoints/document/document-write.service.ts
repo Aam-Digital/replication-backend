@@ -104,7 +104,7 @@ export class DocumentWriteService {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
     }
     if (isAttachmentsDb(db)) {
-      this.refuseAttachmentsDocUpdate(document, ifMatch);
+      this.refuseAttachmentsDocUpdate(document);
     }
 
     const finalDoc = this.applyPermissions(
@@ -205,11 +205,8 @@ export class DocumentWriteService {
    * A write without rev is what CouchDB answers with a conflict, e.g. a client's create
    * racing another one, so it gets the same answer here.
    */
-  private refuseAttachmentsDocUpdate(
-    document: DatabaseDocument,
-    ifMatch?: string,
-  ): never {
-    if (!document._rev && !ifMatch) {
+  private refuseAttachmentsDocUpdate(document: DatabaseDocument): never {
+    if (!document._rev) {
       throw new HttpException(
         { error: 'conflict', reason: 'Document update conflict.' },
         HttpStatus.CONFLICT,
