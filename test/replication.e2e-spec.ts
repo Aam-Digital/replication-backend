@@ -27,6 +27,13 @@ describe('Replication endpoints (e2e)', () => {
       couch.putDoc('app', { _id: '_design/some-view', views: {} });
       couch.putDoc('app', { _id: 'Child:deleted' });
       couch.deleteDoc('app', 'Child:deleted');
+      couch.putDoc('app', { _id: 'School:deleted' });
+      couch.deleteDoc('app', 'School:deleted');
+      couch.putDoc('app', {
+        _id: 'School:deleted-with-content',
+        _deleted: true,
+        name: 'school',
+      });
     });
   });
 
@@ -190,13 +197,36 @@ describe('Replication endpoints (e2e)', () => {
       });
     });
 
-    it('returns deleted docs (tombstones)', async () => {
-      const res = await request(ctx.app.getHttpServer())
-        .post('/app/_bulk_get')
+    it('returns deletions without content to anyone, others only with read permission', async () => {
+      const docs = [
+        { id: 'Child:deleted' },
+        { id: 'School:deleted' },
+        { id: 'School:deleted-with-content' },
+      ];
+      // the query params of a PouchDB replication
+      const bulkGet = () =>
+        request(ctx.app.getHttpServer())
+          .post('/app/_bulk_get?revs=true&latest=true')
+          .send({ docs });
+      const ids = (res: request.Response) =>
+        res.body.results.map((r: { id: string }) => r.id);
+
+      const asUser = await bulkGet()
         .set(...basicAuth('user', 'user-pw'))
-        .send({ docs: [{ id: 'Child:deleted' }] })
         .expect(200);
-      expect(res.body.results[0].docs[0].ok).toMatchObject({ _deleted: true });
+      expect(ids(asUser)).toEqual(['Child:deleted', 'School:deleted']);
+      expect(asUser.body.results[1].docs[0].ok).toMatchObject({
+        _deleted: true,
+        _revisions: expect.anything(),
+      });
+
+      const anonymous = await bulkGet().expect(200);
+      expect(ids(anonymous)).toEqual(['Child:deleted', 'School:deleted']);
+
+      const asAdmin = await bulkGet()
+        .set(...basicAuth('admin', 'admin-pw'))
+        .expect(200);
+      expect(ids(asAdmin)).toEqual(docs.map((d) => d.id));
     });
   });
 
@@ -369,6 +399,22 @@ describe('Replication endpoints (e2e)', () => {
         .send({ selector: { subject: 'foreign' } })
         .expect(200);
       expect(denied.body.docs).toEqual([]);
+    });
+
+    it('applies `fields` after checking the permissions on the full doc', async () => {
+      const find = (fields: unknown) =>
+        request(ctx.app.getHttpServer())
+          .post('/app/_find')
+          .set(...basicAuth('user', 'user-pw'))
+          .send({ selector: {}, fields });
+
+      const res = await find(['subject']).expect(200);
+      // `Note` is only readable for its `authors`
+      expect(res.body.docs).toContainEqual({ subject: 'authored' });
+      expect(res.body.docs).not.toContainEqual({ subject: 'foreign' });
+
+      const invalid = await find('subject').expect(400);
+      expect(invalid.body.error).toBe('invalid_fields');
     });
   });
 

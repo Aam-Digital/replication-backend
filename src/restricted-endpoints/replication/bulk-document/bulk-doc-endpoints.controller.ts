@@ -29,6 +29,7 @@ import {
   FindResponse,
 } from './couchdb-dtos/bulk-docs.dto';
 import { BulkGetRequest } from './couchdb-dtos/bulk-get.dto';
+import { fieldsProjection } from './find-fields';
 import { OnlyAuthenticated } from '../../../auth/only-authenticated.decorator';
 import {
   INTERNAL_LIMIT_MULTIPLIER,
@@ -45,13 +46,16 @@ import {
  * status rather than a truncated stream.
  */
 class FindResponseStream extends JsonArrayResponseStream {
-  constructor(res: Response) {
+  constructor(
+    res: Response,
+    private readonly project: (doc: DatabaseDocument) => DatabaseDocument,
+  ) {
     super(res, '{"docs":[');
   }
 
   /** Write one batch of permitted docs, opening the envelope if needed. */
   async writeDocs(docs: DatabaseDocument[]): Promise<void> {
-    await this.writeItems(docs, (doc) => doc);
+    await this.writeItems(docs, this.project);
   }
 
   /** Append the bookmark and end the response. */
@@ -109,6 +113,7 @@ export class BulkDocEndpointsController {
    * See {@link https://docs.couchdb.org/en/stable/api/database/find.html#post--db-_find}
    * If `body.limit` is undefined, 25 is used (same as CouchDB).
    * `body.skip` is discarded, only `body.bookmark` is supported.
+   * `body.fields` is applied here, after checking the permissions on the full docs.
    *
    * @param db name of the database to query
    * @param body search query object
@@ -126,6 +131,7 @@ export class BulkDocEndpointsController {
       limit?: number;
       skip?: number;
       bookmark?: string;
+      fields?: unknown;
       [key: string]: unknown;
     },
     @User() user: UserInfo,
@@ -135,8 +141,10 @@ export class BulkDocEndpointsController {
       this.bulkDocumentService.permittedFindDocs(user, db, docs);
     body.limit = body.limit ?? 25;
     delete body.skip;
+    const project = fieldsProjection(body.fields);
+    delete body.fields;
 
-    const stream = new FindResponseStream(res);
+    const stream = new FindResponseStream(res, project);
     try {
       const bookmark = await this.streamPermittedFindDocs(
         db,
