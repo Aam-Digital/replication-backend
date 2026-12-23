@@ -20,17 +20,18 @@ import { DatabaseDocument } from '../../replication/bulk-document/couchdb-dtos/b
  * via the index signature.
  */
 export interface ViewQueryParams {
-  include_docs?: string | boolean;
+  include_docs?: string | string[];
   limit?: string;
   skip?: string;
   [key: string]: unknown;
 }
 
 export interface ViewResponseRow {
+  /** missing in reduced results */
   id: string;
   key?: unknown;
-  value?: Record<string, unknown>;
-  doc?: DatabaseDocument;
+  value?: Record<string, unknown> | null;
+  doc?: DatabaseDocument | null;
   deleted?: boolean;
 }
 

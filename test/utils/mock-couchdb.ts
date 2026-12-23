@@ -40,6 +40,14 @@ export class MockCouchDb {
   jwtKeysConfig: Record<string, string> | 'forbidden' | undefined = undefined;
   /** whether /_up reports CouchDB as ready (else 404, as in maintenance mode) */
   up = true;
+  /** `<db>/<design doc>/<view>` -> its rows, and its reduced result if it has a reduce function */
+  readonly views = new Map<
+    string,
+    {
+      rows: { id: string; key: unknown; value: unknown }[];
+      reduced?: unknown;
+    }
+  >();
   /** db name -> docId -> latest change seq */
   private readonly changeSeqs = new Map<string, Map<string, number>>();
   private readonly seqCounters = new Map<string, number>();
@@ -480,6 +488,41 @@ export class MockCouchDb {
     };
     this.app.get('/:db/_all_docs', allDocsHandler);
     this.app.post('/:db/_all_docs', allDocsHandler);
+
+    this.app.get('/:db/_design/:ddoc/_view/:view', (req, res) => {
+      const { db, ddoc, view: name } = req.params;
+      const view = this.views.get(`${db}/${ddoc}/${name}`);
+      if (!view) {
+        return res.status(404).json({ error: 'not_found', reason: 'missing' });
+      }
+      // like CouchDB: the last of repeated params counts, booleans in any casing
+      const params = new URLSearchParams(req.url.split('?')[1]);
+      const last = (param: string) => params.getAll(param).at(-1);
+      const flag = (param: string) => last(param)?.toLowerCase();
+      const includeDocs = flag('include_docs') === 'true';
+
+      if (view.reduced !== undefined && flag('reduce') !== 'false') {
+        if (includeDocs) {
+          return res.status(400).json({
+            error: 'query_parse_error',
+            reason: '`include_docs` is invalid for reduce',
+          });
+        }
+        return res.json({ rows: [{ key: null, value: view.reduced }] });
+      }
+
+      const docs = this.getDb(db);
+      const skip = Number(last('skip') ?? 0);
+      const rows = view.rows
+        .slice(skip, skip + Number(last('limit') ?? Infinity))
+        .map((row) => {
+          const linkedId = (row.value as { _id?: string } | null)?._id;
+          return includeDocs
+            ? { ...row, doc: docs.get(linkedId ?? row.id) ?? null }
+            : row;
+        });
+      res.json({ total_rows: view.rows.length, offset: skip, rows });
+    });
 
     this.app.get('/:db/_local_docs', (req, res) => {
       const docs = this.getDb(req.params.db);

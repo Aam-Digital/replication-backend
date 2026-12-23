@@ -276,6 +276,41 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('canReadAll', () => {
+    const everything: DocumentRule = { action: 'manage', subject: 'all' };
+
+    it.each<[string, DocumentRule[], boolean]>([
+      ['manage all', [everything], true],
+      ['read all', [{ action: ['read', 'create'], subject: ['all'] }], true],
+      ['no rules', [], false],
+      ['update all', [{ action: 'update', subject: 'all' }], false],
+      ['read one type', [{ action: 'read', subject: 'Child' }], false],
+      [
+        'read all with conditions',
+        [{ action: 'read', subject: 'all', conditions: { public: true } }],
+        false,
+      ],
+      [
+        'read all except some docs',
+        [
+          everything,
+          {
+            action: 'read',
+            subject: 'Child',
+            inverted: true,
+            conditions: { confidential: true },
+          },
+        ],
+        false,
+      ],
+    ])('with permission to %s', (_description, rules, expected) => {
+      jest.spyOn(mockRulesService, 'getRulesForUser').mockReturnValue(rules);
+
+      expect(service.canReadAll(normalUser, 'app')).toBe(expected);
+      expect(service.canReadAll(normalUser, 'app-attachments')).toBe(false);
+    });
+  });
+
   describe('ability caching', () => {
     it('should reuse the cached ability for repeated calls with the same user', () => {
       const getRulesSpy = jest

@@ -85,6 +85,10 @@ function withEvaluableConditions(rule: DocumentRule): DocumentRule[] {
   }
 }
 
+function asArray<T>(value: T | T[] | undefined): T[] {
+  return value === undefined ? [] : ([value].flat() as T[]);
+}
+
 /** Whether `action` is permitted on `doc`, see {@link PermissionService.checkerFor}. */
 export type PermissionCheck = (
   action: Action,
@@ -188,6 +192,31 @@ export class PermissionService {
   }
 
   /**
+   * Whether the user may read every doc of `db`, whatever its type and content,
+   * so that a response needs no check per doc.
+   *
+   * Never the case for an attachments db, where a doc without an entity is
+   * denied to everyone.
+   */
+  canReadAll(user: UserInfo, db: string): boolean {
+    assertPlainDbName(db);
+    if (isAttachmentsDb(db)) {
+      return false;
+    }
+    const { rules } = this.getAbilityFor(user);
+    return (
+      !rules.some((rule) => rule.inverted) &&
+      rules.some(
+        (rule) =>
+          !rule.conditions &&
+          !rule.fields &&
+          asArray(rule.subject).includes('all') &&
+          asArray(rule.action).some((a) => a === 'read' || a === 'manage'),
+      )
+    );
+  }
+
+  /**
    * The permission check for the given docs of `db`, which every endpoint uses.
    *
    * A doc of an attachments db only holds the files of its entity, so the rules are
@@ -207,7 +236,7 @@ export class PermissionService {
     }
 
     const ability = this.getAbilityFor(user);
-    const entities = await this.fetchEntities(entityDbOf(db), docs);
+    const entities = await this.fetchExistingDocs(entityDbOf(db), docs);
     return (action, doc) => {
       const entity = entities.get(doc._id!);
       if (!entity) {
@@ -258,7 +287,7 @@ export class PermissionService {
   }
 
   /** The existing (not deleted) docs of `db` with the ids of `docs`, by id. */
-  private async fetchEntities(
+  async fetchExistingDocs(
     db: string,
     docs: DatabaseDocument[],
   ): Promise<Map<string, DatabaseDocument>> {
