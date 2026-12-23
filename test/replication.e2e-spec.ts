@@ -1,6 +1,11 @@
 import request from 'supertest';
 import { basicAuth, startTestApp, TestContext } from './utils/test-app';
 
+/** the doc ids of a `_bulk_get` response */
+function resultIds(res: request.Response): string[] {
+  return res.body.results.map((r: { id: string }) => r.id);
+}
+
 /**
  * E2E tests for the replication / bulk endpoints (_changes, _bulk_get,
  * _all_docs, _bulk_docs, _find), running the full AppModule against a
@@ -24,9 +29,18 @@ describe('Replication endpoints (e2e)', () => {
         subject: 'foreign',
         authors: ['someone-else'],
       });
+      couch.putDoc('app', { _id: 'Event:1', title: 'open' });
+      couch.putDoc('app', { _id: 'Event:2', title: 'closed', internal: true });
       couch.putDoc('app', { _id: '_design/some-view', views: {} });
       couch.putDoc('app', { _id: 'Child:deleted' });
       couch.deleteDoc('app', 'Child:deleted');
+      couch.putDoc('app', { _id: 'School:deleted' });
+      couch.deleteDoc('app', 'School:deleted');
+      couch.putDoc('app', {
+        _id: 'School:deleted-with-content',
+        _deleted: true,
+        name: 'school',
+      });
     });
   });
 
@@ -190,13 +204,34 @@ describe('Replication endpoints (e2e)', () => {
       });
     });
 
-    it('returns deleted docs (tombstones)', async () => {
-      const res = await request(ctx.app.getHttpServer())
-        .post('/app/_bulk_get')
+    it('returns deletions without content to anyone, others only with read permission', async () => {
+      const docs = [
+        { id: 'Child:deleted' },
+        { id: 'School:deleted' },
+        { id: 'School:deleted-with-content' },
+      ];
+      // the query params of a PouchDB replication
+      const bulkGet = () =>
+        request(ctx.app.getHttpServer())
+          .post('/app/_bulk_get?revs=true&latest=true')
+          .send({ docs });
+
+      const asUser = await bulkGet()
         .set(...basicAuth('user', 'user-pw'))
-        .send({ docs: [{ id: 'Child:deleted' }] })
         .expect(200);
-      expect(res.body.results[0].docs[0].ok).toMatchObject({ _deleted: true });
+      expect(resultIds(asUser)).toEqual(['Child:deleted', 'School:deleted']);
+      expect(asUser.body.results[1].docs[0].ok).toMatchObject({
+        _deleted: true,
+        _revisions: expect.anything(),
+      });
+
+      const anonymous = await bulkGet().expect(200);
+      expect(resultIds(anonymous)).toEqual(['Child:deleted', 'School:deleted']);
+
+      const asAdmin = await bulkGet()
+        .set(...basicAuth('admin', 'admin-pw'))
+        .expect(200);
+      expect(resultIds(asAdmin)).toEqual(docs.map((d) => d.id));
     });
   });
 
@@ -369,6 +404,40 @@ describe('Replication endpoints (e2e)', () => {
         .send({ selector: { subject: 'foreign' } })
         .expect(200);
       expect(denied.body.docs).toEqual([]);
+    });
+
+    const find = (fields: unknown) =>
+      request(ctx.app.getHttpServer())
+        .post('/app/_find')
+        .set(...basicAuth('user', 'user-pw'))
+        .send({ selector: {}, fields });
+
+    it('applies `fields` after checking the permissions on the full doc', async () => {
+      const res = await find(['subject']).expect(200);
+      // `Note` is only readable for its `authors`
+      expect(res.body.docs).toContainEqual({ subject: 'authored' });
+      expect(res.body.docs).not.toContainEqual({ subject: 'foreign' });
+
+      const invalid = await find('subject').expect(400);
+      expect(invalid.body.error).toBe('invalid_fields');
+    });
+
+    it('applies the conditions of an inverted rule if `fields` omits their field', async () => {
+      const res = await find(['_id', 'title']).expect(200);
+      // `Event` is readable unless it is `internal`
+      expect(
+        res.body.docs.filter((d: { _id: string }) =>
+          d._id.startsWith('Event:'),
+        ),
+      ).toEqual([{ _id: 'Event:1', title: 'open' }]);
+    });
+
+    it('rejects a request without a body', async () => {
+      const res = await request(ctx.app.getHttpServer())
+        .post('/app/_find')
+        .set(...basicAuth('user', 'user-pw'))
+        .expect(400);
+      expect(res.body.error).toBe('bad_request');
     });
   });
 
