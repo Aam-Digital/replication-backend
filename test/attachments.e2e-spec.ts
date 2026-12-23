@@ -1,3 +1,4 @@
+import { ClientRequest, request as httpRequest } from 'http';
 import request from 'supertest';
 import { AuditService } from '../src/audit/audit.service';
 import {
@@ -62,7 +63,7 @@ describe('Attachment endpoints (e2e)', () => {
       .expect(401);
   });
 
-  it('uploads an attachment through the proxy with internal credentials', async () => {
+  it('uploads an attachment with internal credentials', async () => {
     ctx.couch.clearRequestLog();
     await request(ctx.app.getHttpServer())
       .put('/app-attachments/Child:1/photo?rev=1-mock')
@@ -76,7 +77,7 @@ describe('Attachment endpoints (e2e)', () => {
       '/app-attachments/Child%3A1/photo',
     );
     expect(forwarded).toHaveLength(1);
-    // proxy replaces the user's credentials with the internal db user
+    // the user's credentials are replaced with those of the internal db user
     const authHeader = forwarded[0].headers.authorization as string;
     expect(
       Buffer.from(authHeader.replace('Basic ', ''), 'base64').toString(),
@@ -118,6 +119,72 @@ describe('Attachment endpoints (e2e)', () => {
 
     expect(record).not.toHaveBeenCalled();
     record.mockRestore();
+  });
+
+  describe('if the client disconnects', () => {
+    let record: jest.SpyInstance;
+
+    beforeAll(() => ctx.app.listen(0));
+
+    beforeEach(() => {
+      record = jest.spyOn(ctx.app.get(AuditService), 'recordFileChange');
+      ctx.couch.clearRequestLog();
+    });
+
+    afterEach(() => {
+      ctx.couch.uploadDelay = 0;
+      record.mockRestore();
+    });
+
+    /** start an upload that announces 10 bytes */
+    function startUpload(): ClientRequest {
+      const { port } = ctx.app.getHttpServer().address();
+      const [header, credentials] = basicAuth('user', 'user-pw');
+      const upload = httpRequest({
+        port,
+        method: 'PUT',
+        path: '/app-attachments/Child:1/photo',
+        headers: { [header]: credentials, 'content-length': 10 },
+      });
+      // the test closes the connection itself
+      upload.on('error', () => undefined);
+      return upload;
+    }
+
+    const uploads = () =>
+      ctx.couch.requestsFor('PUT', '/app-attachments/Child%3A1/photo');
+
+    it('records the upload if the file was already sent', async () => {
+      ctx.couch.uploadDelay = 300;
+      const upload = startUpload();
+      upload.end('0123456789');
+      await waitFor(() => uploads().length > 0);
+      upload.destroy();
+
+      await waitFor(() => record.mock.calls.length > 0);
+      const { _rev } = ctx.couch.dbs.get('app-attachments')!.get('Child:1')!;
+      expect(record).toHaveBeenCalledWith(
+        'app-attachments',
+        'Child:1',
+        'photo',
+        _rev,
+        expect.objectContaining({ name: 'user' }),
+      );
+    });
+
+    it('neither stores nor records an incomplete file', async () => {
+      const before = ctx.couch.dbs.get('app-attachments')!.get('Child:1')!._rev;
+      const upload = startUpload();
+      upload.write('01234');
+      await waitFor(() => uploads().length > 0);
+      upload.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(ctx.couch.dbs.get('app-attachments')!.get('Child:1')!._rev).toBe(
+        before,
+      );
+      expect(record).not.toHaveBeenCalled();
+    });
   });
 
   it('deletes an attachment when user may update the entity', async () => {

@@ -1,3 +1,4 @@
+import { buffer } from 'stream/consumers';
 import express from 'express';
 import { Server } from 'http';
 import { AddressInfo, Socket } from 'net';
@@ -80,6 +81,9 @@ export class MockCouchDb {
 
   /** When set, the next attachment upload is answered with a conflict. */
   rejectNextUpload = false;
+
+  /** When set, attachment uploads are answered after this many milliseconds. */
+  uploadDelay = 0;
 
   /** timers of pending connection aborts, cleared by {@link stop} */
   private readonly pendingDestroys: NodeJS.Timeout[] = [];
@@ -583,7 +587,9 @@ export class MockCouchDb {
       res.send(attachment);
     });
 
-    this.app.put('/:db/:docId/:property', (req, res) => {
+    this.app.put('/:db/:docId/:property', async (req, res) => {
+      // like CouchDB, only store completely received files
+      await buffer(req);
       if (this.rejectNextUpload) {
         this.rejectNextUpload = false;
         return res.status(409).json({
@@ -597,6 +603,7 @@ export class MockCouchDb {
         _id: req.params.docId,
         [`attachment:${req.params.property}`]: 'uploaded',
       });
+      await new Promise((resolve) => setTimeout(resolve, this.uploadDelay));
       res.status(201).json({ ok: true, id: stored._id, rev: stored._rev });
     });
 

@@ -8,6 +8,9 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AxiosResponse, Method } from 'axios';
+import { Agent as HttpAgent, IncomingMessage } from 'http';
+import { Agent as HttpsAgent } from 'https';
+import { pick } from 'lodash';
 import { catchError, defer, map, Observable, of } from 'rxjs';
 import { Readable } from 'stream';
 import {
@@ -80,6 +83,14 @@ function invalidPathPart(error: string) {
   });
 }
 
+/** headers of an upload that describe its body or the revision to replace */
+const UPLOAD_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'if-match',
+];
+
 /** lowest HTTP status that does not indicate success */
 const FIRST_NON_SUCCESS_STATUS = 300;
 
@@ -100,6 +111,15 @@ export class CouchdbService {
   /** upper bounds for buffering the body of a failed stream request */
   private static readonly MAX_ERROR_BODY_BYTES = 64 * 1024;
   private static readonly ERROR_BODY_TIMEOUT_MS = 5_000;
+
+  /**
+   * Uploads can take minutes on a slow connection of the client, so they do not
+   * use the limited connections shared by all other requests.
+   */
+  private readonly uploadAgents = {
+    httpAgent: new HttpAgent(),
+    httpsAgent: new HttpsAgent(),
+  };
 
   /**
    * The URL to the CouchDB instance
@@ -353,6 +373,37 @@ export class CouchdbService {
       this.httpService.put<DocSuccess>(
         this.buildDocUrl(dbName, document._id ?? ''),
         document,
+      ),
+    ).pipe(map((response) => response.data));
+  }
+
+  /**
+   * Stream the body of a client's request to CouchDB, e.g. an attachment.
+   *
+   * Once the body was received completely, the request to CouchDB is finished
+   * even if the client disconnects, so the result is always known.
+   */
+  putStream(
+    dbName: string,
+    documentID: CouchdbPath,
+    upload: IncomingMessage,
+    params?: Record<string, unknown>,
+  ): Observable<DocSuccess> {
+    return defer(() =>
+      this.httpService.put<DocSuccess>(
+        this.buildDocUrl(dbName, documentID),
+        upload,
+        {
+          params,
+          headers: {
+            'content-type': 'application/octet-stream',
+            ...pick(upload.headers, UPLOAD_HEADERS),
+          },
+          ...this.uploadAgents,
+          timeout: 0,
+          // following redirects would hold the whole body in memory
+          maxRedirects: 0,
+        },
       ),
     ).pipe(map((response) => response.data));
   }
