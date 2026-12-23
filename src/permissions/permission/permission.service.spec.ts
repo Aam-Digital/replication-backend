@@ -303,6 +303,19 @@ describe('PermissionService', () => {
         ],
         false,
       ],
+      [
+        'manage all, but not manage one type',
+        [everything, { action: 'manage', subject: 'Child', inverted: true }],
+        false,
+      ],
+      [
+        'manage all, but not change one type',
+        [
+          everything,
+          { action: ['update', 'delete'], subject: 'Child', inverted: true },
+        ],
+        true,
+      ],
     ])('with permission to %s', (_description, rules, expected) => {
       jest.spyOn(mockRulesService, 'getRulesForUser').mockReturnValue(rules);
 

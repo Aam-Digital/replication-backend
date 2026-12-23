@@ -203,15 +203,16 @@ export class PermissionService {
     if (isAttachmentsDb(db)) {
       return false;
     }
-    const { rules } = this.getAbilityFor(user);
+    const readRules = this.getAbilityFor(user).rules.filter((rule) =>
+      asArray(rule.action).some((a) => a === 'read' || a === 'manage'),
+    );
     return (
-      !rules.some((rule) => rule.inverted) &&
-      rules.some(
+      !readRules.some((rule) => rule.inverted) &&
+      readRules.some(
         (rule) =>
           !rule.conditions &&
           !rule.fields &&
-          asArray(rule.subject).includes('all') &&
-          asArray(rule.action).some((a) => a === 'read' || a === 'manage'),
+          asArray(rule.subject).includes('all'),
       )
     );
   }
