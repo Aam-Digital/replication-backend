@@ -11,7 +11,7 @@ import { AxiosResponse, Method } from 'axios';
 import { Agent as HttpAgent, IncomingMessage } from 'http';
 import { Agent as HttpsAgent } from 'https';
 import { pick } from 'lodash';
-import { catchError, defer, map, Observable, of } from 'rxjs';
+import { catchError, defer, finalize, map, Observable, of } from 'rxjs';
 import { Readable } from 'stream';
 import {
   DatabaseDocument,
@@ -413,8 +413,9 @@ export class CouchdbService {
   /**
    * Stream the body of a client's request to CouchDB, e.g. an attachment.
    *
-   * Once the body was received completely, the request to CouchDB is finished
-   * even if the client disconnects, so the result is always known.
+   * Receiving the body has no time limit. Once it was received completely, the
+   * request to CouchDB continues even if the client disconnects, until CouchDB
+   * answers or the timeout of the HTTP client runs out.
    */
   putStream(
     dbName: string,
@@ -422,11 +423,25 @@ export class CouchdbService {
     upload: IncomingMessage,
     params?: Record<string, unknown>,
   ): Observable<DocSuccess> {
-    return defer(() =>
-      this.httpService.put<DocSuccess>(
-        this.buildDocUrl(dbName, documentID),
-        upload,
-        {
+    return defer(() => {
+      const url = this.buildDocUrl(dbName, documentID);
+      const abortController = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const startTimer = () => {
+        timer = setTimeout(
+          () => abortController.abort(),
+          this.httpService.axiosRef.defaults.timeout,
+        );
+      };
+      if (upload.readableEnded) {
+        // already read, e.g. by a body parser, so there is no further `end` event
+        startTimer();
+      } else {
+        upload.once('end', startTimer);
+      }
+
+      return this.httpService
+        .put<DocSuccess>(url, upload, {
           params,
           headers: {
             'content-type': 'application/octet-stream',
@@ -434,11 +449,17 @@ export class CouchdbService {
           },
           ...this.uploadAgents,
           timeout: 0,
+          signal: abortController.signal,
           // following redirects would hold the whole body in memory
           maxRedirects: 0,
-        },
-      ),
-    ).pipe(map((response) => response.data));
+        })
+        .pipe(
+          finalize(() => {
+            upload.off('end', startTimer);
+            clearTimeout(timer);
+          }),
+        );
+    }).pipe(map((response) => response.data));
   }
 
   post<T>(
