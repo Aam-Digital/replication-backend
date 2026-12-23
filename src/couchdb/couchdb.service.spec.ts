@@ -88,6 +88,19 @@ describe('CouchdbService', () => {
     expect(result).toBeInstanceOf(HttpException);
     expect(result.getStatus()).toBe(404);
     expect(result.getResponse()).toBe(axiosError.response.data);
+    expect(result.message).toBe('CouchDB responded 404 not_found');
+  });
+
+  it('should name the status in the message when CouchDB sends no error code', async () => {
+    const axiosError = { response: { data: 'Internal error', status: 500 } };
+
+    const result = await responseInterceptor(axiosError).catch(
+      (err: HttpException) => err,
+    );
+
+    expect(result.getStatus()).toBe(500);
+    expect(result.getResponse()).toBe('Internal error');
+    expect(result.message).toBe('CouchDB responded 500');
   });
 
   it('should map a failed request that carries a success status to Bad Gateway', async () => {
@@ -127,6 +140,25 @@ describe('CouchdbService', () => {
     await expect(responseInterceptor(configError)).rejects.toBe(configError);
   });
 
+  it('should name the CouchDB error in the message of a failed stream request', async () => {
+    const body = Readable.from(['{"error":"not_found","reason":"missing"}']);
+    (mockHttpService.axiosRef as any).request = jest
+      .fn()
+      .mockRejectedValue(new HttpException(body as any, 404));
+
+    const error: HttpException = await service
+      .getStream('db', '_all_docs')
+      .catch((err) => err);
+
+    expect(error).toBeInstanceOf(HttpException);
+    expect(error.getStatus()).toBe(404);
+    expect(error.getResponse()).toEqual({
+      error: 'not_found',
+      reason: 'missing',
+    });
+    expect(error.message).toBe('CouchDB responded 404 not_found');
+  });
+
   it('should not buffer an oversized error body of a stream request', async () => {
     const hugeBody = Readable.from(
       (function* () {
@@ -146,6 +178,7 @@ describe('CouchdbService', () => {
     expect(error).toBeInstanceOf(HttpException);
     expect(error.getStatus()).toBe(500);
     expect(JSON.stringify(error.getResponse()).length).toBeLessThan(1024);
+    expect(error.message).toBe('CouchDB responded 500');
     expect(hugeBody.destroyed).toBe(true);
   });
 
