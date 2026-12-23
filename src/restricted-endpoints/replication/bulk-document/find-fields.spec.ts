@@ -40,6 +40,7 @@ describe('fieldsProjection', () => {
       ['tags.0', 'tags.1.id', 'tags.2', 'tags.length'],
       { tags: { 0: 'x', 1: { id: 'y' } } },
     ],
+    ['1000 fields', Array(1000).fill('name'), { name: 'child' }],
     ['inherited properties', ['constructor', '__proto__', 'name.length'], {}],
   ])('handles %s', (_case, fields, expected) => {
     // as sent to the client
@@ -53,14 +54,15 @@ describe('fieldsProjection', () => {
     expect(doc).toEqual(before);
   });
 
-  it.each<[string, unknown]>([
-    ['invalid_fields', 'name'],
-    ['invalid_fields', null],
-    ['invalid_fields', { name: true }],
-    ['invalid_field', ['name', 1]],
-    ['invalid_field_name', ['']],
-    ['invalid_field_name', ['address..city']],
-  ])('rejects with %s: %j', (error, fields) => {
+  it.each<[string, string, unknown]>([
+    ['invalid_fields', 'a string', 'name'],
+    ['invalid_fields', 'null', null],
+    ['invalid_fields', 'an object', { name: true }],
+    ['invalid_fields', 'more than 1000 fields', Array(1001).fill('name')],
+    ['invalid_field', 'a number as field', ['name', 1]],
+    ['invalid_field_name', 'an empty name', ['']],
+    ['invalid_field_name', 'an empty path segment', ['address..city']],
+  ])('rejects with %s: %s', (error, _case, fields) => {
     let thrown: unknown;
     try {
       fieldsProjection(fields);

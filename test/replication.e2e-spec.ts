@@ -29,6 +29,8 @@ describe('Replication endpoints (e2e)', () => {
         subject: 'foreign',
         authors: ['someone-else'],
       });
+      couch.putDoc('app', { _id: 'Event:1', title: 'open' });
+      couch.putDoc('app', { _id: 'Event:2', title: 'closed', internal: true });
       couch.putDoc('app', { _id: '_design/some-view', views: {} });
       couch.putDoc('app', { _id: 'Child:deleted' });
       couch.deleteDoc('app', 'Child:deleted');
@@ -404,13 +406,13 @@ describe('Replication endpoints (e2e)', () => {
       expect(denied.body.docs).toEqual([]);
     });
 
-    it('applies `fields` after checking the permissions on the full doc', async () => {
-      const find = (fields: unknown) =>
-        request(ctx.app.getHttpServer())
-          .post('/app/_find')
-          .set(...basicAuth('user', 'user-pw'))
-          .send({ selector: {}, fields });
+    const find = (fields: unknown) =>
+      request(ctx.app.getHttpServer())
+        .post('/app/_find')
+        .set(...basicAuth('user', 'user-pw'))
+        .send({ selector: {}, fields });
 
+    it('applies `fields` after checking the permissions on the full doc', async () => {
       const res = await find(['subject']).expect(200);
       // `Note` is only readable for its `authors`
       expect(res.body.docs).toContainEqual({ subject: 'authored' });
@@ -418,6 +420,16 @@ describe('Replication endpoints (e2e)', () => {
 
       const invalid = await find('subject').expect(400);
       expect(invalid.body.error).toBe('invalid_fields');
+    });
+
+    it('applies the conditions of an inverted rule if `fields` omits their field', async () => {
+      const res = await find(['_id', 'title']).expect(200);
+      // `Event` is readable unless it is `internal`
+      expect(
+        res.body.docs.filter((d: { _id: string }) =>
+          d._id.startsWith('Event:'),
+        ),
+      ).toEqual([{ _id: 'Event:1', title: 'open' }]);
     });
   });
 

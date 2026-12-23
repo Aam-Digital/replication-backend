@@ -1,10 +1,13 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { DatabaseDocument } from './couchdb-dtos/bulk-docs.dto';
 
+/** All fields are applied to each returned doc, so a longer list would block the event loop. */
+const MAX_FIELDS = 1000;
+
 /**
  * The projection for the `fields` of a `_find` request, following the rules of CouchDB:
  * no or empty `fields` select the whole doc, dots address nested values (`\.` is a
- * literal dot) and missing values are left out.
+ * literal dot) and missing values are left out. More than {@link MAX_FIELDS} are refused.
  */
 export function fieldsProjection(
   fields: unknown,
@@ -17,6 +20,13 @@ export function fieldsProjection(
   }
   if (fields.length === 0) {
     return (doc) => doc;
+  }
+
+  if (fields.length > MAX_FIELDS) {
+    throw badRequest(
+      'invalid_fields',
+      `At most ${MAX_FIELDS} fields are allowed`,
+    );
   }
 
   const paths = fields.map(parseField);
