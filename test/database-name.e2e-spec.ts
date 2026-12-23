@@ -146,7 +146,9 @@ describe('Database name in the route (e2e)', () => {
       async (method, up, status) => {
         ctx.couch.up = up;
 
-        const res = await request(ctx.app.getHttpServer())[method]('/_up').expect(status);
+        const res = await request(ctx.app.getHttpServer())
+          [method]('/_up')
+          .expect(status);
         if (method === 'get') {
           expect(res.body).toEqual(
             up ? { status: 'ok' } : { status: 'maintenance_mode' },
