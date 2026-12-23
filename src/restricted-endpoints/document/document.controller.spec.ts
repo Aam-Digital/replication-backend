@@ -15,7 +15,7 @@ import { AuditService } from '../../audit/audit.service';
 import { AttachmentCleanupService } from '../../couchdb/attachment-cleanup.service';
 import { DocumentRule } from '../../permissions/rules/rules.service';
 import { DocSuccess } from '../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
-import { COUCHDB_USER_DOC, UserInfo } from '../session/user-auth.dto';
+import { UserInfo } from '../session/user-auth.dto';
 import { DocumentController } from './document.controller';
 
 describe('DocumentController', () => {
@@ -29,18 +29,17 @@ describe('DocumentController', () => {
   } as unknown as Req;
 
   const databaseName = 'app';
-  const userDoc: Record<string, any> = {
-    _id: `${COUCHDB_USER_DOC}:testUser`,
+  const noteDoc: Record<string, any> = {
+    _id: 'Note:1',
     _rev: '1-e0ebfb84005b920488fc7a8cc5470cc0',
-    name: 'testUser',
-    roles: [] as string[],
-    type: 'user',
+    author: 'testUser',
+    status: 'open',
   };
   const requestingUser: UserInfo = new UserInfo('user-id', 'testUser', []);
   const SUCCESS_RESPONSE: DocSuccess = {
     ok: true,
-    id: userDoc._id,
-    rev: userDoc._rev,
+    id: noteDoc._id,
+    rev: noteDoc._rev,
   };
 
   beforeEach(async () => {
@@ -51,7 +50,7 @@ describe('DocumentController', () => {
       head: () => of({}),
       delete: () => of({}),
     } as any;
-    jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(userDoc));
+    jest.spyOn(mockCouchDBService, 'get').mockReturnValue(of(noteDoc));
     jest.spyOn(mockCouchDBService, 'put').mockReturnValue(of(SUCCESS_RESPONSE));
     jest.spyOn(mockCouchDBService, 'head').mockReturnValue(
       of({
@@ -97,14 +96,14 @@ describe('DocumentController', () => {
     await controller.putDocument(
       mockReq,
       databaseName,
-      userDoc._id,
-      userDoc,
+      noteDoc._id,
+      noteDoc,
       requestingUser,
     );
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'update',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
@@ -124,30 +123,30 @@ describe('DocumentController', () => {
     await controller.putDocument(
       req,
       databaseName,
-      userDoc._id,
-      userDoc,
+      noteDoc._id,
+      noteDoc,
       requestingUser,
     );
 
     expect(req.header).toHaveBeenCalledWith('if-match');
   });
 
-  it('should return the user object if user has read permissions', async () => {
+  it('should return the document if user has read permissions', async () => {
     const response = controller.getDocument(
       databaseName,
-      userDoc._id,
+      noteDoc._id,
       requestingUser,
     );
 
-    await expect(response).resolves.toBe(userDoc);
+    await expect(response).resolves.toBe(noteDoc);
     expect(mockCouchDBService.get).toHaveBeenCalledWith(
       databaseName,
-      userDoc._id,
+      noteDoc._id,
       undefined,
     );
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'read',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
@@ -267,7 +266,7 @@ describe('DocumentController', () => {
 
     const response = controller.getDocument(
       databaseName,
-      userDoc._id,
+      noteDoc._id,
       requestingUser,
     );
 
@@ -275,7 +274,7 @@ describe('DocumentController', () => {
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'read',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
@@ -289,17 +288,17 @@ describe('DocumentController', () => {
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      userDoc._id,
-      userDoc,
+      noteDoc._id,
+      noteDoc,
       requestingUser,
     );
 
     await expect(response).resolves.toBe(SUCCESS_RESPONSE);
-    expect(mockCouchDBService.put).toHaveBeenCalledWith(databaseName, userDoc);
+    expect(mockCouchDBService.put).toHaveBeenCalledWith(databaseName, noteDoc);
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'create',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
@@ -309,7 +308,7 @@ describe('DocumentController', () => {
     jest
       .spyOn(mockCouchDBService, 'get')
       .mockReturnValue(throwError(() => new NotFoundException()));
-    mockAbility([{ subject: COUCHDB_USER_DOC, action: ['update', 'read'] }]);
+    mockAbility([{ subject: 'Note', action: ['update', 'read'] }]);
     mockPermissionService.isAllowedTo = jest.fn(
       async (action) => action === 'update' || action === 'read',
     );
@@ -317,8 +316,8 @@ describe('DocumentController', () => {
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      userDoc._id,
-      userDoc,
+      noteDoc._id,
+      noteDoc,
       requestingUser,
     );
 
@@ -326,66 +325,66 @@ describe('DocumentController', () => {
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'create',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
   });
 
   it('should allow to update a whole document', async () => {
-    mockAbility([{ subject: COUCHDB_USER_DOC, action: ['update', 'read'] }]);
-    const userWithUpdatedRoles = Object.assign({}, userDoc);
-    userWithUpdatedRoles.roles = ['admin_app'];
+    mockAbility([{ subject: 'Note', action: ['update', 'read'] }]);
+    const docWithUpdatedStatus = Object.assign({}, noteDoc);
+    docWithUpdatedStatus.status = 'done';
 
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      userDoc._id,
-      userWithUpdatedRoles,
+      noteDoc._id,
+      docWithUpdatedStatus,
       requestingUser,
     );
 
     await expect(response).resolves.toBe(SUCCESS_RESPONSE);
     expect(mockCouchDBService.put).toHaveBeenCalledWith(
       databaseName,
-      userWithUpdatedRoles,
+      docWithUpdatedStatus,
     );
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'update',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
   });
 
   it('should enforce field restrictions when updating a document', async () => {
-    // User is only allowed to update the 'password' property
+    // User is only allowed to update the 'text' property
     mockAbility([
       {
-        subject: COUCHDB_USER_DOC,
+        subject: 'Note',
         action: ['update', 'read'],
-        fields: 'password',
-        conditions: { name: requestingUser.name },
+        fields: 'text',
+        conditions: { author: requestingUser.name },
       },
     ]);
-    const userWithUpdatedPassword = Object.assign({}, userDoc);
-    userWithUpdatedPassword['password'] = 'new_password';
-    const updatedPasswordAndRole = Object.assign({}, userWithUpdatedPassword);
-    updatedPasswordAndRole.roles = ['admin_app'];
+    const docWithUpdatedText = Object.assign({}, noteDoc);
+    docWithUpdatedText.text = 'new text';
+    const docWithUpdatedTextAndStatus = Object.assign({}, docWithUpdatedText);
+    docWithUpdatedTextAndStatus.status = 'done';
 
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      updatedPasswordAndRole._id,
-      updatedPasswordAndRole,
+      docWithUpdatedTextAndStatus._id,
+      docWithUpdatedTextAndStatus,
       requestingUser,
     );
 
     await expect(response).resolves.toBe(SUCCESS_RESPONSE);
     expect(mockCouchDBService.put).toHaveBeenCalledWith(
       databaseName,
-      userWithUpdatedPassword,
+      docWithUpdatedText,
     );
   });
 
@@ -398,22 +397,22 @@ describe('DocumentController', () => {
     };
     mockAbility([
       {
-        subject: COUCHDB_USER_DOC,
+        subject: 'Note',
         action: 'update',
-        fields: 'password',
-        conditions: { name: otherUser.name },
+        fields: 'text',
+        conditions: { author: otherUser.name },
       },
     ]);
     mockPermissionService.isAllowedTo = jest.fn(async () => false);
 
-    const userWithUpdatedPassword = Object.assign({}, userDoc);
-    userWithUpdatedPassword['password'] = 'new_password';
+    const docWithUpdatedText = Object.assign({}, noteDoc);
+    docWithUpdatedText.text = 'new text';
 
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      userDoc._id,
-      userWithUpdatedPassword,
+      noteDoc._id,
+      docWithUpdatedText,
       otherUser,
     );
 
@@ -421,7 +420,7 @@ describe('DocumentController', () => {
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'update',
-      userDoc,
+      noteDoc,
       otherUser,
       databaseName,
     );
@@ -435,9 +434,9 @@ describe('DocumentController', () => {
 
     const response = controller.deleteDocument(
       databaseName,
-      userDoc._id,
+      noteDoc._id,
       requestingUser,
-      { rev: userDoc._rev },
+      { rev: noteDoc._rev },
     );
 
     await expect(response).rejects.toThrow(UnauthorizedException);
@@ -445,7 +444,7 @@ describe('DocumentController', () => {
 
     expect(mockPermissionService.isAllowedTo).toHaveBeenCalledWith(
       'delete',
-      userDoc,
+      noteDoc,
       requestingUser,
       databaseName,
     );
@@ -455,14 +454,14 @@ describe('DocumentController', () => {
     mockPermissionService.isAllowedTo = jest.fn(async () => true);
     jest.spyOn(mockCouchDBService, 'delete');
 
-    await controller.deleteDocument(databaseName, userDoc._id, requestingUser, {
-      rev: userDoc._rev,
+    await controller.deleteDocument(databaseName, noteDoc._id, requestingUser, {
+      rev: noteDoc._rev,
     });
 
     expect(mockCouchDBService.delete).toHaveBeenCalledWith(
       databaseName,
-      userDoc._id,
-      { rev: userDoc._rev },
+      noteDoc._id,
+      { rev: noteDoc._rev },
     );
   });
 

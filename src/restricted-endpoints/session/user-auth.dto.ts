@@ -49,5 +49,3 @@ export class SessionResponse {
   ok!: boolean;
   userCtx!: UserInfo;
 }
-
-export const COUCHDB_USER_DOC = 'org.couchdb.user';

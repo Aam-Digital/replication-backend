@@ -2,8 +2,9 @@ import request from 'supertest';
 import { basicAuth, startTestApp, TestContext } from './utils/test-app';
 
 /**
- * A database name that CouchDB would decode to a different database than the
- * one this server checked permissions for is refused on every `:db` route.
+ * Anything but the regular name of a database is refused on every `:db` route:
+ * permission checks compare names literally, and a leading `_` marks CouchDB's
+ * system databases and server endpoints.
  */
 describe('Database name in the route (e2e)', () => {
   let ctx: TestContext;
@@ -31,7 +32,7 @@ describe('Database name in the route (e2e)', () => {
     );
   }
 
-  // `%252D` reaches this server as `%2D`, which CouchDB decodes to `-`
+  // `%252D` reaches this server as the literal text `%2D`
   const encodedDb = 'app%252Dattachments';
 
   it.each([
@@ -64,7 +65,7 @@ describe('Database name in the route (e2e)', () => {
       .expect(400);
 
     if (method !== 'HEAD') {
-      expect(res.body.message).toBe('illegal_database_name');
+      expect(res.body.error).toBe('illegal_database_name');
     }
     expect(forwardedRequests()).toEqual([]);
   });

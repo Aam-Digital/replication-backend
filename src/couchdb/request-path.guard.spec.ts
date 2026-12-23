@@ -1,5 +1,5 @@
 import { BadRequestException, ExecutionContext } from '@nestjs/common';
-import { PlainDbNameGuard } from './plain-db-name.guard';
+import { RequestPathGuard } from './request-path.guard';
 
 function contextWithParams(params: Record<string, string>): ExecutionContext {
   return {
@@ -7,8 +7,8 @@ function contextWithParams(params: Record<string, string>): ExecutionContext {
   } as unknown as ExecutionContext;
 }
 
-describe('PlainDbNameGuard', () => {
-  const guard = new PlainDbNameGuard();
+describe('RequestPathGuard', () => {
+  const guard = new RequestPathGuard();
 
   it.each(['app', 'app-attachments', 'notifications_0a1b2c3d-user'])(
     'lets the database name %s pass',
@@ -33,11 +33,8 @@ describe('PlainDbNameGuard', () => {
     );
   });
 
-  it('ignores routes without a database and other params', () => {
+  it('ignores routes without a database', () => {
     expect(guard.canActivate(contextWithParams({}))).toBe(true);
-    expect(
-      guard.canActivate(contextWithParams({ db: 'app', docId: 'Child%3A1' })),
-    ).toBe(true);
   });
 
   it.each([
@@ -55,6 +52,7 @@ describe('PlainDbNameGuard', () => {
 
   it.each([
     [{ docId: 'Child:1' }],
+    [{ docId: 'Child%3A1' }],
     [{ docId: 'Child:1', property: 'photo' }],
     [{ docId: '_design/x' }],
     [{ docId: '_local/_x' }],

@@ -12,9 +12,11 @@ import {
  *
  * `:docId` has to be a full document id. A route with a literal `_local/` or `_design/`
  * names its param differently, as the part after the prefix may start with `_`.
+ * A route with a `:property` param addresses a file, so its `:docId` has to be the id
+ * of an attachments document.
  */
 @Injectable()
-export class PlainDbNameGuard implements CanActivate {
+export class RequestPathGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const { db, docId, property } =
       context.switchToHttp().getRequest<Request>().params ?? {};

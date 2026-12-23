@@ -93,7 +93,8 @@ function encodePathSegment(segment: string, error: string): string {
   }
 }
 
-function invalidPathPart(error: string) {
+/** The response to an invalid database name or document id, in CouchDB's error format. */
+export function invalidPathPart(error: string): BadRequestException {
   return new BadRequestException({
     error,
     reason: 'Invalid database name or document id',
