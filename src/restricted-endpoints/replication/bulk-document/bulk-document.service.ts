@@ -194,10 +194,13 @@ export class BulkDocumentService {
       ),
     );
     if (!Array.isArray(response?.rows)) {
-      const error = new BadGatewayException({
-        error: 'bad_gateway',
-        reason: 'unusable response from the database',
-      });
+      const error = new BadGatewayException(
+        {
+          error: 'bad_gateway',
+          reason: 'unusable response from the database',
+        },
+        { cause: new Error(`CouchDB sent ${describeUnusableBody(response)}`) },
+      );
       // not part of the response, only used to group the error in Sentry
       error.message = 'Lookup of existing docs returned no list of rows';
       throw error;
@@ -279,6 +282,21 @@ function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
 }
 
 /**
+ * The kind of an unusable answer and CouchDB's `error` code, but no other content
+ * (e.g. `reason`, ids or keys), as that can hold personal data of records.
+ */
+function describeUnusableBody(body: unknown): string {
+  if (typeof body === 'string') {
+    return `string, ${body.length} characters`;
+  }
+  const error = (body as { error?: unknown } | null)?.error;
+  if (typeof error === 'string') {
+    return `object, error: ${error}`;
+  }
+  return body === null ? 'null' : Array.isArray(body) ? 'array' : typeof body;
+}
+
+/**
  * What happens to a submitted doc: written to CouchDB, refused (for missing
  * permissions or, in an attachments db, because it is not new, see {@link isNewDoc}),
  * or not writable through this proxy at all (no `_id` or a non-replicable prefix
@@ -301,7 +319,9 @@ function requiredAction(
 
 /**
  * Whether the write creates the doc. In an attachments db, clients may write a doc as
- * a whole only to create it (see {@link isAttachmentsDb}).
+ * a whole only to create it (see {@link isAttachmentsDb}). A deletion never counts as
+ * creating it, so it is refused as well, also if the entity is already deleted: only
+ * the server deletes these docs (see {@link AttachmentCleanupService}).
  *
  * Single files are added to and removed from an existing doc through the attachment
  * endpoint instead (`<db>/<id>/<property>`, see `AttachmentController`).
