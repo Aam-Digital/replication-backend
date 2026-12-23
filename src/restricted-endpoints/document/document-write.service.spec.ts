@@ -4,17 +4,26 @@ import {
   HttpStatus,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { of, throwError } from 'rxjs';
 import { DocumentWriteService } from './document-write.service';
 import { UserInfo } from '../session/user-auth.dto';
 import {
+  Action,
   detectDocumentType,
   DocumentAbility,
   createDocumentAbility,
 } from '../../permissions/permission/permission.service';
+import { DocumentRule } from '../../permissions/rules/rules.service';
 
 const user = new UserInfo('user-id', 'User:1', ['admin']);
+
+function makeAbility(rules: DocumentRule[]) {
+  return createDocumentAbility(rules, {
+    detectSubjectType: detectDocumentType,
+  });
+}
 
 function makeService(opts?: { existingDoc?: any; ability?: DocumentAbility }) {
   const couchdb = {
@@ -28,13 +37,13 @@ function makeService(opts?: { existingDoc?: any; ability?: DocumentAbility }) {
     put: jest.fn().mockReturnValue(of({ ok: true, id: 'x', rev: '2-new' })),
     delete: jest.fn().mockReturnValue(of({ ok: true, id: 'x', rev: '2-del' })),
   };
+  const ability =
+    opts?.ability ?? makeAbility([{ subject: 'all', action: 'manage' }]);
   const permission = {
-    isAllowedTo: jest.fn(async () => true),
-    getAbilityFor: () =>
-      opts?.ability ??
-      createDocumentAbility([{ subject: 'all', action: 'manage' }], {
-        detectSubjectType: detectDocumentType,
-      }),
+    isAllowedTo: jest.fn(async (action: Action, doc: any) =>
+      ability.can(action, doc),
+    ),
+    getAbilityFor: () => ability,
   };
   const audit = { record: jest.fn() };
   const attachmentCleanup = { cleanupForDeletedDocs: jest.fn() };
@@ -47,10 +56,9 @@ function makeService(opts?: { existingDoc?: any; ability?: DocumentAbility }) {
   return { service, couchdb, permission, audit, attachmentCleanup };
 }
 
-const nameOnlyAbility = createDocumentAbility(
-  [{ subject: 'Child', action: ['read', 'update'], fields: ['name'] }],
-  { detectSubjectType: detectDocumentType },
-);
+const nameOnlyAbility = makeAbility([
+  { subject: 'Child', action: ['read', 'update'], fields: ['name'] },
+]);
 
 it('records a create when the document does not exist yet', async () => {
   const { service, audit } = makeService();
@@ -146,6 +154,82 @@ it('cleans up the attachments doc after a successful delete', async () => {
   expect(attachmentCleanup.cleanupForDeletedDocs).toHaveBeenCalledWith('app', [
     'Child:1',
   ]);
+});
+
+describe('PUT with _deleted', () => {
+  const existingDoc = { _id: 'Child:1', _rev: '1-a', name: 'A' };
+  const put = (service: DocumentWriteService) =>
+    service.putDocument(
+      'app',
+      'Child:1',
+      { _deleted: true, reason: 'duplicate' },
+      user,
+      '1-a',
+    );
+
+  it('is refused for a user who may only update the doc', async () => {
+    const ability = makeAbility([{ subject: 'Child', action: 'update' }]);
+    const { service, couchdb } = makeService({ existingDoc, ability });
+
+    await expect(put(service)).rejects.toThrow(UnauthorizedException);
+    expect(couchdb.put).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, DocumentRule[]]>([
+    ['without update permission', []],
+    [
+      'with updates limited to some fields',
+      [{ subject: 'Child', action: 'update', fields: ['name'] }],
+    ],
+  ])(
+    'is forwarded as sent and handled as a deletion (%s)',
+    async (_case, updateRules) => {
+      const ability = makeAbility([
+        { subject: 'Child', action: 'delete' },
+        ...updateRules,
+      ]);
+      const { service, couchdb, audit, attachmentCleanup } = makeService({
+        existingDoc,
+        ability,
+      });
+
+      await put(service);
+
+      const sentDoc = {
+        _id: 'Child:1',
+        _rev: '1-a',
+        _deleted: true,
+        reason: 'duplicate',
+      };
+      expect(couchdb.put).toHaveBeenCalledWith('app', sentDoc);
+      expect(audit.record).toHaveBeenCalledWith(
+        'app',
+        [
+          {
+            existingDoc,
+            newDoc: sentDoc,
+            newRev: '2-new',
+            operation: 'delete',
+          },
+        ],
+        user,
+      );
+      expect(attachmentCleanup.cleanupForDeletedDocs).toHaveBeenCalledWith(
+        'app',
+        ['Child:1'],
+      );
+    },
+  );
+
+  it('needs create permission but is audited as a deletion if there is no current doc', async () => {
+    const ability = makeAbility([{ subject: 'Child', action: 'create' }]);
+    const { service, audit } = makeService({ ability });
+
+    await put(service);
+
+    const entry = audit.record.mock.calls[0][1][0];
+    expect(entry.operation).toBe('delete');
+  });
 });
 
 it.each([
@@ -277,7 +361,7 @@ it('does not clean up attachments when delete permission is missing', async () =
   const { service, permission, attachmentCleanup } = makeService({
     existingDoc,
   });
-  permission.isAllowedTo = jest.fn(async () => false);
+  permission.isAllowedTo.mockResolvedValue(false);
 
   await expect(
     service.deleteDocument('app', 'Child:1', user),
@@ -287,7 +371,7 @@ it('does not clean up attachments when delete permission is missing', async () =
 
 it('does not write or audit when create permission is missing', async () => {
   const { service, couchdb, permission, audit } = makeService();
-  permission.isAllowedTo = jest.fn(async () => false);
+  permission.isAllowedTo.mockResolvedValue(false);
 
   await expect(
     service.putDocument('app', 'Child:1', { _id: 'Child:1' }, user),
