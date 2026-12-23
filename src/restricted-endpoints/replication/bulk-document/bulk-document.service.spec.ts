@@ -162,14 +162,41 @@ describe('BulkDocumentService', () => {
     expect(result.docs[0]._id).toBe('School:1');
   });
 
-  it('should not filter out deleted documents in bulk get', async () => {
-    const bulkGetResponse = createBulkGetResponse(childDoc, schoolDoc);
-    childDoc._deleted = true;
-    schoolDoc._deleted = true;
+  describe('deleted docs', () => {
+    const tombstone = { _id: 'Child:1', _rev: '2-b', _deleted: true };
 
-    const result = await filterBulkGet(bulkGetResponse, normalUser);
+    // `normalUser` may read `School`, but not `Child`
+    it.each<[string, DatabaseDocument, boolean]>([
+      ['without content', tombstone, true],
+      [
+        'without content, with revs=true',
+        { ...tombstone, _revisions: { start: 2, ids: ['b', 'a'] } },
+        true,
+      ],
+      ['with content', { ...tombstone, name: 'child' }, false],
+      [
+        'with attachments',
+        { ...tombstone, _attachments: { 'a.txt': { stub: true } } },
+        false,
+      ],
+      [
+        'with content the user may read',
+        { ...tombstone, _id: 'School:1', name: 'school' },
+        true,
+      ],
+    ])('%s', async (_case, doc, returned) => {
+      const bulkGet = await filterBulkGet(
+        createBulkGetResponse(doc),
+        normalUser,
+      );
+      const allDocs = await filterAllDocs(
+        createAllDocsResponse(doc),
+        normalUser,
+      );
 
-    expect(result).toEqual(bulkGetResponse);
+      expect(bulkGet.results).toHaveLength(returned ? 1 : 0);
+      expect(allDocs.rows).toHaveLength(returned ? 1 : 0);
+    });
   });
 
   it('should filter out docs without read permissions in AllDocs', async () => {
@@ -193,19 +220,6 @@ describe('BulkDocumentService', () => {
 
     expect(result.rows).toContain(errorRow);
     expect(result.rows).toHaveLength(2);
-  });
-
-  it('should not filter out deleted docs in AllDocs', async () => {
-    const allDocsResponse = createAllDocsResponse(schoolDoc, childDoc);
-    schoolDoc._deleted = true;
-    childDoc._deleted = true;
-    jest
-      .spyOn(mockRulesService, 'getRulesForUser')
-      .mockReturnValue([{ action: 'manage', subject: 'Child' }]);
-
-    const result = await filterAllDocs(allDocsResponse, normalUser);
-
-    expect(result).toEqual(createAllDocsResponse(schoolDoc, childDoc));
   });
 
   it('should filter out _design/ docs in BulkGet', async () => {

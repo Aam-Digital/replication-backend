@@ -1,3 +1,4 @@
+import { pick } from 'lodash';
 import express from 'express';
 import { Server } from 'http';
 import { AddressInfo, Socket } from 'net';
@@ -553,7 +554,13 @@ export class MockCouchDb {
             ],
           };
         }
-        return { id, docs: [{ ok: doc }] };
+        const { _rev } = doc;
+        const [start, revId] = String(_rev).split('-');
+        const revisions =
+          req.query.revs === 'true'
+            ? { _revisions: { start: Number(start), ids: [revId] } }
+            : {};
+        return { id, docs: [{ ok: { ...doc, ...revisions } }] };
       });
       res.json({ results });
     });
@@ -570,8 +577,10 @@ export class MockCouchDb {
 
     this.app.post('/:db/_find', (req, res) => {
       const docs = this.getDb(req.params.db);
-      const selector =
-        (req.body as { selector?: Record<string, unknown> })?.selector ?? {};
+      const { selector = {}, fields = [] } = (req.body ?? {}) as {
+        selector?: Record<string, unknown>;
+        fields?: string[];
+      };
       const matches = [...docs.values()].filter(
         (doc) =>
           !doc._deleted &&
@@ -579,7 +588,11 @@ export class MockCouchDb {
             ([field, value]) => doc[field] === value,
           ),
       );
-      res.json({ docs: matches, bookmark: 'mock-bookmark' });
+      res.json({
+        // only top-level fields are supported
+        docs: fields.length > 0 ? matches.map((d) => pick(d, fields)) : matches,
+        bookmark: 'mock-bookmark',
+      });
     });
 
     this.app.post('/:db/_revs_diff', (req, res) => {

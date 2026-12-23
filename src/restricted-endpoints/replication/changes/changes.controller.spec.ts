@@ -257,8 +257,8 @@ describe('ChangesController', () => {
 
     const res = await runChanges('some-db', user);
 
-    // Clean tombstones (_id, _rev, _deleted only) go into permitted results so
-    // PouchDB handles the deletion natively - no need to also purge via lostPermissions.
+    // Clean tombstones go into permitted results so PouchDB handles the
+    // deletion natively - no need to also purge via lostPermissions.
     expect(res.lostPermissions).not.toContain(deletedChildDoc._id);
   });
 

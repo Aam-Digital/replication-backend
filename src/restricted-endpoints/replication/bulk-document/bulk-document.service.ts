@@ -18,6 +18,7 @@ import {
   assertPlainDbName,
   CouchdbService,
 } from '../../../couchdb/couchdb.service';
+import { isCleanTombstone } from '../document-filter/clean-tombstone';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 import { AuditService } from '../../../audit/audit.service';
 import {
@@ -58,7 +59,7 @@ export class BulkDocumentService {
           return undefined;
         }
         const docs = result.docs.filter((doc) =>
-          okDocs(doc).every((ok) => ok._deleted || can('read', ok)),
+          okDocs(doc).every((ok) => isCleanTombstone(ok) || can('read', ok)),
         );
         // Only return results where at least one document is left
         if (docs.length === 0) {
@@ -91,7 +92,7 @@ export class BulkDocumentService {
     if (!this.documentFilter.isReplicable(row.id)) {
       return false;
     }
-    return !row.doc || !!row.doc._deleted || can('read', row.doc);
+    return !row.doc || isCleanTombstone(row.doc) || can('read', row.doc);
   }
 
   /**
@@ -214,6 +215,7 @@ export class BulkDocumentService {
 
   /**
    * The docs of a `_find` response the user may read.
+   * Needs the full docs, as the rules may have conditions on any field.
    *
    * Used by the streaming `_find` endpoint for each batch.
    */

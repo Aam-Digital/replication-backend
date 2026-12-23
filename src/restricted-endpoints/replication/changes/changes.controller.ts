@@ -20,12 +20,12 @@ import {
   PermissionService,
 } from '../../../permissions/permission/permission.service';
 import { UserInfo } from '../../session/user-auth.dto';
-import { DatabaseDocument } from '../bulk-document/couchdb-dtos/bulk-docs.dto';
 import {
   ChangeResult,
   ChangesParams,
   ChangesResponse,
 } from '../bulk-document/couchdb-dtos/changes.dto';
+import { isCleanTombstone } from '../document-filter/clean-tombstone';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 
 /**
@@ -67,11 +67,6 @@ export const MAX_INTERNAL_LIMIT = 1000;
  * (with their `iterations` count) on the debug level below.
  */
 const SLOW_REQUEST_DURATION_MS = 2000;
-
-/**
- * A "clean" deletion tombstone holds nothing but `_id`, `_rev` and `_deleted`.
- */
-const CLEAN_TOMBSTONE_PROPERTY_COUNT = 3;
 
 /** Internal extension of ChangesResponse with logging metadata. */
 interface InternalChangesResponse extends ChangesResponse {
@@ -389,15 +384,6 @@ export class ChangesController {
     if (!change.doc) {
       return !!change.deleted; // tombstone with null doc
     }
-    // clean tombstones carry no data, so they can be forwarded to anyone,
-    // letting PouchDB delete the doc locally
-    return this.isCleanTombstone(change.doc) || can('read', change.doc);
-  }
-
-  private isCleanTombstone(doc: DatabaseDocument): boolean {
-    return (
-      !!doc._deleted &&
-      Object.keys(doc).length === CLEAN_TOMBSTONE_PROPERTY_COUNT
-    );
+    return isCleanTombstone(change.doc) || can('read', change.doc);
   }
 }
