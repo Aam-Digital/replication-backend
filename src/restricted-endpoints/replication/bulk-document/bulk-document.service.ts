@@ -250,7 +250,7 @@ type WriteDecision = 'forward' | 'deny' | 'ignore';
 type WriteAction = 'create' | 'update' | 'delete';
 
 /** The permission needed to write `updatedDoc`, checked against `existingDoc` if there is one. */
-function requiredAction(
+export function requiredAction(
   updatedDoc: DatabaseDocument,
   existingDoc: DatabaseDocument | undefined,
 ): WriteAction {
