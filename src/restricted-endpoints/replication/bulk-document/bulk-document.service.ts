@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { BulkGetResult, ErrorDoc, OkDoc } from './couchdb-dtos/bulk-get.dto';
 import {
   AllDocsRequest,
@@ -18,12 +18,15 @@ import {
 } from '../../../permissions/permission/permission.service';
 import { firstValueFrom } from 'rxjs';
 import { ArrayItemMapper } from '../../../common/json-array-filter';
-import { CouchdbService } from '../../../couchdb/couchdb.service';
+import {
+  assertPlainDbName,
+  CouchdbService,
+} from '../../../couchdb/couchdb.service';
+import { isCleanTombstone } from '../document-filter/clean-tombstone';
 import { DocumentFilterService } from '../document-filter/document-filter.service';
 import { AuditService } from '../../../audit/audit.service';
 import {
   AttachmentCleanupService,
-  assertPlainDbName,
   isAttachmentsDb,
 } from '../../../couchdb/attachment-cleanup.service';
 
@@ -60,7 +63,7 @@ export class BulkDocumentService {
           return undefined;
         }
         const docs = result.docs.filter((doc) =>
-          okDocs(doc).every((ok) => ok._deleted || can('read', ok)),
+          okDocs(doc).every((ok) => isCleanTombstone(ok) || can('read', ok)),
         );
         // Only return results where at least one document is left
         if (docs.length === 0) {
@@ -93,7 +96,7 @@ export class BulkDocumentService {
     if (!this.documentFilter.isReplicable(row.id)) {
       return false;
     }
-    return !row.doc || !!row.doc._deleted || can('read', row.doc);
+    return !row.doc || isCleanTombstone(row.doc) || can('read', row.doc);
   }
 
   /**
@@ -172,6 +175,9 @@ export class BulkDocumentService {
   /**
    * Fetch the current revision of every doc in the request (for permission
    * checks and as the audit "before" state), keyed by `_id`.
+   *
+   * @throws BadGatewayException if CouchDB's answer has no list of rows, as it
+   *   does not tell which docs exist
    */
   private async fetchExistingDocs(
     docs: DatabaseDocument[],
@@ -190,8 +196,20 @@ export class BulkDocumentService {
         },
       ),
     );
+    if (!Array.isArray(response?.rows)) {
+      const error = new BadGatewayException(
+        {
+          error: 'bad_gateway',
+          reason: 'unusable response from the database',
+        },
+        { cause: new Error(`CouchDB sent ${describeUnusableBody(response)}`) },
+      );
+      // not part of the response, only used to group the error in Sentry
+      error.message = 'Lookup of existing docs returned no list of rows';
+      throw error;
+    }
     const existingDocs = new Map<string, DatabaseDocument>();
-    for (const row of response.rows ?? []) {
+    for (const row of response.rows) {
       if (row.doc) {
         existingDocs.set(row.id, row.doc);
       }
@@ -218,10 +236,8 @@ export class BulkDocumentService {
       const existingDoc = existingDocs.get(doc._id);
       const action = requiredAction(doc, existingDoc);
       const permitted =
-        !(
-          attachmentsDb &&
-          replacesWholeAttachmentsDoc(doc, existingDoc, request.new_edits)
-        ) && can(action, existingDoc ?? doc);
+        (!attachmentsDb || isNewDoc(doc, existingDoc)) &&
+        can(action, existingDoc ?? doc);
       if (permitted) {
         return 'forward';
       }
@@ -233,7 +249,7 @@ export class BulkDocumentService {
     if (deniedIds.length > 0) {
       // The client gets a `forbidden` result for these, but its local copy
       // keeps the rejected change. Log to make this traceable.
-      this.logger.warn(`_bulk_docs: dropped doc(s) without write permission`, {
+      this.logger.warn(`_bulk_docs: refused doc(s) the user may not write`, {
         user: user?.name,
         ids: deniedIds,
         actions: deniedActions,
@@ -245,6 +261,7 @@ export class BulkDocumentService {
 
   /**
    * The docs of a `_find` response the user may read.
+   * Needs the full docs, as the rules may have conditions on any field.
    *
    * Used by the streaming `_find` endpoint for each batch.
    */
@@ -269,9 +286,28 @@ function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
 }
 
 /**
- * What happens to a submitted doc: written to CouchDB, refused for missing
- * permissions, or not writable through this proxy at all (no `_id` or a
- * non-replicable prefix such as `_design/`).
+ * The kind of an unusable answer and CouchDB's `error` code, but no other content
+ * (e.g. `reason`, ids or keys), as that can hold personal data of records.
+ */
+function describeUnusableBody(body: unknown): string {
+  if (body === null) {
+    return 'null';
+  }
+  if (typeof body === 'string') {
+    return `string, ${body.length} characters`;
+  }
+  const error = (body as { error?: unknown } | undefined)?.error;
+  if (typeof error === 'string') {
+    return `object, error: ${error}`;
+  }
+  return Array.isArray(body) ? 'array' : typeof body;
+}
+
+/**
+ * What happens to a submitted doc: written to CouchDB, refused (for missing
+ * permissions or, in an attachments db, because it is not new, see {@link isNewDoc}),
+ * or not writable through this proxy at all (no `_id` or a non-replicable prefix
+ * such as `_design/`).
  */
 type WriteDecision = 'forward' | 'deny' | 'ignore';
 
@@ -289,22 +325,19 @@ function requiredAction(
 }
 
 /**
- * Whether a write to an attachments db deletes or overwrites a whole doc, which only
- * the server may do (see {@link isAttachmentsDb}).
+ * Whether the write creates the doc. In an attachments db, clients may write a doc as
+ * a whole only to create it (see {@link isAttachmentsDb}). A deletion never counts as
+ * creating it, so it is refused as well, also if the entity is already deleted: only
+ * the server deletes these docs (see {@link AttachmentCleanupService}).
  *
- * Without `_rev`, CouchDB itself answers a normal write to an existing doc with a
- * conflict, so that one is forwarded. A replication write (`new_edits: false`) is not
- * checked against the current rev, so it is refused for any existing doc.
+ * Single files are added to and removed from an existing doc through the attachment
+ * endpoint instead (`<db>/<id>/<property>`, see `AttachmentController`).
  */
-function replacesWholeAttachmentsDoc(
+function isNewDoc(
   doc: DatabaseDocument,
   existingDoc: DatabaseDocument | undefined,
-  newEdits: boolean | undefined,
 ): boolean {
-  if (doc._deleted) {
-    return true;
-  }
-  return !!existingDoc && (!!doc._rev || newEdits === false);
+  return !existingDoc && !doc._deleted;
 }
 
 /**

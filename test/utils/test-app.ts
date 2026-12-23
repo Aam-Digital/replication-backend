@@ -9,7 +9,7 @@ import { MockCouchDb } from './mock-couchdb';
  * - role `admin_app`: full access
  * - role `user_app`: read Child; read/update Note only when listed in its
  *   `authors` (exercises condition rules with `${user.name}` injection);
- *   create Child
+ *   create Child; read Event unless it is `internal` (inverted rule)
  * - anonymous (public): read Aggregate
  */
 export const DEFAULT_TEST_RULES = {
@@ -22,6 +22,13 @@ export const DEFAULT_TEST_RULES = {
       action: ['read', 'update'],
       subject: 'Note',
       conditions: { authors: { $elemMatch: { $eq: '${user.name}' } } },
+    },
+    { action: 'read', subject: 'Event' },
+    {
+      action: 'read',
+      subject: 'Event',
+      inverted: true,
+      conditions: { internal: true },
     },
   ],
 };

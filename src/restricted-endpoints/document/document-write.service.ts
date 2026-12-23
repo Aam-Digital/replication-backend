@@ -8,7 +8,10 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { permittedFieldsOf } from '@casl/ability/extra';
 import { pick } from 'lodash';
-import { CouchdbService } from '../../couchdb/couchdb.service';
+import {
+  assertPlainDbName,
+  CouchdbService,
+} from '../../couchdb/couchdb.service';
 import {
   DocumentAbility,
   PermissionService,
@@ -16,7 +19,6 @@ import {
 import { AuditService } from '../../audit/audit.service';
 import {
   AttachmentCleanupService,
-  assertPlainDbName,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
 import { UserInfo } from '../session/user-auth.dto';
@@ -52,6 +54,9 @@ export class DocumentWriteService {
   ): Promise<DocSuccess> {
     assertPlainDbName(db);
     document._id = docId;
+    if (ifMatch) {
+      document._rev = ifMatch;
+    }
     if (document._deleted) {
       this.assertNoAttachmentsDocDeletion(db);
     }
@@ -99,7 +104,7 @@ export class DocumentWriteService {
     // Clients create an attachments doc with a PUT, but then only change it one file
     // at a time through the attachment endpoint: a PUT would drop its other files.
     if (isAttachmentsDb(db)) {
-      this.refuseAttachmentsDocUpdate(document, ifMatch);
+      this.refuseAttachmentsDocUpdate(document);
     }
 
     // Field restrictions only apply to updates: they would drop `_deleted`.
@@ -110,9 +115,8 @@ export class DocumentWriteService {
           existingDoc,
           document,
         );
-    if (ifMatch) {
-      document._rev = ifMatch;
-    }
+    // The merged doc has the current rev, which would hide a conflict from CouchDB.
+    finalDoc._rev = document._rev;
     const result = await firstValueFrom(this.couchdbService.put(db, finalDoc));
     await this.auditService.record(
       db,
@@ -207,11 +211,8 @@ export class DocumentWriteService {
    * A write without rev is what CouchDB answers with a conflict, e.g. a client's create
    * racing another one, so it gets the same answer here.
    */
-  private refuseAttachmentsDocUpdate(
-    document: DatabaseDocument,
-    ifMatch?: string,
-  ): never {
-    if (!document._rev && !ifMatch) {
+  private refuseAttachmentsDocUpdate(document: DatabaseDocument): never {
+    if (!document._rev) {
       throw new HttpException(
         { error: 'conflict', reason: 'Document update conflict.' },
         HttpStatus.CONFLICT,

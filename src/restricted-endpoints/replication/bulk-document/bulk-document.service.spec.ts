@@ -162,14 +162,41 @@ describe('BulkDocumentService', () => {
     expect(result.docs[0]._id).toBe('School:1');
   });
 
-  it('should not filter out deleted documents in bulk get', async () => {
-    const bulkGetResponse = createBulkGetResponse(childDoc, schoolDoc);
-    childDoc._deleted = true;
-    schoolDoc._deleted = true;
+  describe('deleted docs', () => {
+    const tombstone = { _id: 'Child:1', _rev: '2-b', _deleted: true };
 
-    const result = await filterBulkGet(bulkGetResponse, normalUser);
+    // `normalUser` may read `School`, but not `Child`
+    it.each<[string, DatabaseDocument, boolean]>([
+      ['without content', tombstone, true],
+      [
+        'without content, with revs=true',
+        { ...tombstone, _revisions: { start: 2, ids: ['b', 'a'] } },
+        true,
+      ],
+      ['with content', { ...tombstone, name: 'child' }, false],
+      [
+        'with attachments',
+        { ...tombstone, _attachments: { 'a.txt': { stub: true } } },
+        false,
+      ],
+      [
+        'with content the user may read',
+        { ...tombstone, _id: 'School:1', name: 'school' },
+        true,
+      ],
+    ])('%s', async (_case, doc, returned) => {
+      const bulkGet = await filterBulkGet(
+        createBulkGetResponse(doc),
+        normalUser,
+      );
+      const allDocs = await filterAllDocs(
+        createAllDocsResponse(doc),
+        normalUser,
+      );
 
-    expect(result).toEqual(bulkGetResponse);
+      expect(bulkGet.results).toHaveLength(returned ? 1 : 0);
+      expect(allDocs.rows).toHaveLength(returned ? 1 : 0);
+    });
   });
 
   it('should filter out docs without read permissions in AllDocs', async () => {
@@ -193,19 +220,6 @@ describe('BulkDocumentService', () => {
 
     expect(result.rows).toContain(errorRow);
     expect(result.rows).toHaveLength(2);
-  });
-
-  it('should not filter out deleted docs in AllDocs', async () => {
-    const allDocsResponse = createAllDocsResponse(schoolDoc, childDoc);
-    schoolDoc._deleted = true;
-    childDoc._deleted = true;
-    jest
-      .spyOn(mockRulesService, 'getRulesForUser')
-      .mockReturnValue([{ action: 'manage', subject: 'Child' }]);
-
-    const result = await filterAllDocs(allDocsResponse, normalUser);
-
-    expect(result).toEqual(createAllDocsResponse(schoolDoc, childDoc));
   });
 
   it('should filter out _design/ docs in BulkGet', async () => {
@@ -348,21 +362,31 @@ describe('BulkDocumentService', () => {
         .spyOn(mockRulesService, 'getRulesForUser')
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
       const newChild = { ...getChildDoc(), _id: 'Child:2' };
+      const withoutFiles = { ...getChildDoc(), _id: 'Child:3' };
       // entities in `app`, attachments docs in `app-attachments`
-      stubCouchdb({ existing: [childDoc, newChild], attachments: [childDoc] });
+      stubCouchdb({
+        existing: [childDoc, newChild, withoutFiles],
+        attachments: [childDoc],
+      });
 
       const response = await service.handleBulkDocs(
-        { new_edits: true, docs: [deleted(childDoc), newChild] },
+        {
+          new_edits: true,
+          docs: [deleted(childDoc), newChild, deleted(withoutFiles)],
+        },
         normalUser,
         'app-attachments',
       );
 
       expect(forwardedIds()).toEqual(['Child:2']);
       expect(response[0]).toEqual(forbidden(childDoc));
+      expect(response[2]).toEqual(forbidden(withoutFiles));
     });
 
     it.each<[string, boolean, DatabaseDocument]>([
       ['with _rev', true, getChildDoc()],
+      ['without _rev', true, { _id: 'Child:1' }],
+      ['with _revisions', true, { ...getChildDoc(), _rev: undefined }],
       ['replicated', false, getChildDoc()],
       ['replicated without _rev', false, { _id: 'Child:1' }],
     ])(
@@ -388,25 +412,19 @@ describe('BulkDocumentService', () => {
       },
     );
 
-    it("forwards a write without _rev to an existing attachments doc, for CouchDB's conflict", async () => {
+    it('forwards an attachments doc that is created again after its deletion', async () => {
       jest
         .spyOn(mockRulesService, 'getRulesForUser')
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
-      stubCouchdb({
-        existing: [childDoc],
-        attachments: [childDoc],
-        conflicts: ['Child:1'],
-      });
+      stubCouchdb({ existing: [childDoc], attachments: [deleted(childDoc)] });
 
-      const response = await service.handleBulkDocs(
+      await service.handleBulkDocs(
         { new_edits: true, docs: [{ _id: 'Child:1' }] },
         normalUser,
         'app-attachments',
       );
 
-      expect(response).toEqual([
-        expect.objectContaining({ id: 'Child:1', error: 'conflict' }),
-      ]);
+      expect(forwardedIds()).toEqual(['Child:1']);
     });
 
     it('rejects a percent-encoded db name, which CouchDB would decode to the attachments db', async () => {
@@ -424,6 +442,40 @@ describe('BulkDocumentService', () => {
       ).rejects.toThrow(BadRequestException);
       expect(mockCouchDBService.post).not.toHaveBeenCalled();
     });
+
+    it.each<[string, unknown, string]>([
+      ['an empty body', '', 'string, 0 characters'],
+      ['null', null, 'null'],
+      ['an array', [1, 2, 3], 'array'],
+      ['an object without rows', {}, 'object'],
+      ['rows that are not an array', { rows: 'x' }, 'object'],
+      [
+        'an error (without exposing its reason)',
+        { error: 'timeout', reason: 'secret' },
+        'object, error: timeout',
+      ],
+    ])(
+      'fails without writing if the lookup of existing docs returns %s',
+      async (_case, answer, summary) => {
+        jest
+          .spyOn(mockRulesService, 'getRulesForUser')
+          .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+        jest.spyOn(mockCouchDBService, 'post').mockReturnValue(of(answer));
+
+        await expect(
+          service.handleBulkDocs(
+            { new_edits: true, docs: [childDoc] },
+            normalUser,
+            'app',
+          ),
+        ).rejects.toMatchObject({
+          status: 502,
+          message: 'Lookup of existing docs returned no list of rows',
+          cause: { message: `CouchDB sent ${summary}` },
+        });
+        expect(bulkDocsCalls()).toHaveLength(0);
+      },
+    );
 
     it('returns a result for every submitted doc in its original position', async () => {
       jest
@@ -709,7 +761,12 @@ function allDocsResponse(
     rows: keys.map((key) => {
       const doc = docs.find((d) => d._id === key);
       return doc
-        ? { id: key, key, value: { rev: doc._rev }, doc }
+        ? {
+            id: key,
+            key,
+            value: { rev: doc._rev, deleted: doc._deleted },
+            doc: doc._deleted ? null : doc,
+          }
         : { key, error: 'not_found' };
     }),
   };
