@@ -43,6 +43,7 @@ describe('JwtBearerStrategy', () => {
   let jwksBaseUrl: string;
   let privateKey: string;
   let jwksResponse: { keys: unknown[] };
+  let jwksStatus: number;
   let originalTrustedCa: typeof https.globalAgent.options.ca;
 
   beforeAll(async () => {
@@ -63,7 +64,7 @@ describe('JwtBearerStrategy', () => {
       { key: TLS_PRIVATE_KEY, cert: TLS_CERTIFICATE },
       (req, res) => {
         if (req.url === `/realms/${REALM}/protocol/openid-connect/certs`) {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.writeHead(jwksStatus, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(jwksResponse));
           return;
         }
@@ -75,6 +76,10 @@ describe('JwtBearerStrategy', () => {
     );
     const { port } = jwksServer.address() as AddressInfo;
     jwksBaseUrl = `https://127.0.0.1:${port}`;
+  });
+
+  beforeEach(() => {
+    jwksStatus = 200;
   });
 
   afterAll(async () => {
@@ -181,7 +186,56 @@ describe('JwtBearerStrategy', () => {
 
     await expect(
       authenticate(strategy, signToken({ keyid: 'unknown-kid' })),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/JsonWebTokenError/);
+  });
+
+  it('answers 503 if the keys cannot be fetched', async () => {
+    jwksStatus = 500;
+
+    await expect(authenticate(buildStrategy(), signToken())).rejects.toThrow(
+      /ServiceUnavailableException/,
+    );
+  });
+
+  it('answers 503 for a key that is not cached once the fetch limit is reached', async () => {
+    const strategy = buildStrategy();
+    for (let i = 0; i < 5; i++) {
+      await authenticate(strategy, signToken({ keyid: `kid-${i}` })).catch(
+        () => undefined,
+      );
+    }
+
+    await expect(authenticate(strategy, signToken())).rejects.toThrow(
+      /ServiceUnavailableException/,
+    );
+  });
+
+  it('keeps accepting a known key for about an hour while the keys cannot be fetched', async () => {
+    const MINUTE = 60_000;
+    const strategy = buildStrategy();
+    const token = signToken({ expiresIn: '1d' });
+    const start = Date.now();
+    const startPerformance = performance.now();
+    const passed = async (ms: number) => {
+      // the key cache remembers the current time for 1 ms
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      jest.spyOn(Date, 'now').mockReturnValue(start + ms);
+      jest.spyOn(performance, 'now').mockReturnValue(startPerformance + ms);
+    };
+    try {
+      await authenticate(strategy, token);
+      jwksStatus = 500;
+
+      await passed(60 * MINUTE);
+      await expect(authenticate(strategy, token)).resolves.toBeDefined();
+
+      await passed(90 * MINUTE);
+      await expect(authenticate(strategy, token)).rejects.toThrow(
+        /ServiceUnavailableException/,
+      );
+    } finally {
+      jest.restoreAllMocks();
+    }
   });
 
   it('rejects a token issued for a different realm/issuer', async () => {
