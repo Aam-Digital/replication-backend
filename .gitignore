@@ -3,6 +3,9 @@
 # Claude Code worktrees (local only, must never be committed as submodules)
 .claude/worktrees/
 
+# Local PR review working files (review-pull-request skill)
+/.review/
+
 # Created by https://www.toptal.com/developers/gitignore/api/node,webstorm,visualstudiocode
 # Edit at https://www.toptal.com/developers/gitignore?templates=node,webstorm,visualstudiocode
 
