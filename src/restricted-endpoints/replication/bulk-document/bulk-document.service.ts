@@ -286,14 +286,17 @@ function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
  * (e.g. `reason`, ids or keys), as that can hold personal data of records.
  */
 function describeUnusableBody(body: unknown): string {
+  if (body === null) {
+    return 'null';
+  }
   if (typeof body === 'string') {
     return `string, ${body.length} characters`;
   }
-  const error = (body as { error?: unknown } | null)?.error;
+  const error = (body as { error?: unknown } | undefined)?.error;
   if (typeof error === 'string') {
     return `object, error: ${error}`;
   }
-  return body === null ? 'null' : Array.isArray(body) ? 'array' : typeof body;
+  return Array.isArray(body) ? 'array' : typeof body;
 }
 
 /**
