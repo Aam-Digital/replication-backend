@@ -76,7 +76,8 @@ export const ATTACHMENT_CLEANUP_DELAY_MS = 10 * 60 * 1000;
 export class AttachmentCleanupService implements OnModuleDestroy {
   private readonly logger = new Logger(AttachmentCleanupService.name);
 
-  private readonly pendingCleanups = new Set<NodeJS.Timeout>();
+  /** The latest timer of each deleted entity, by `<db>/<id>`. */
+  private readonly pendingCleanups = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly couchdbService: CouchdbService) {}
 
@@ -87,7 +88,8 @@ export class AttachmentCleanupService implements OnModuleDestroy {
 
   /**
    * Schedule deleting the `<db>-attachments` documents for the given (already
-   * deleted) entity ids. Entities restored until then keep their files.
+   * deleted) entity ids. Entities restored until then keep their files, and
+   * deleting an entity again restarts its delay.
    */
   cleanupForDeletedDocs(db: string, docIds: string[]): void {
     if (docIds.length === 0) {
@@ -97,10 +99,25 @@ export class AttachmentCleanupService implements OnModuleDestroy {
     // the same id can appear more than once in a bulk write
     const uniqueIds = [...new Set(docIds)];
     const timer = setTimeout(() => {
-      this.pendingCleanups.delete(timer);
-      void this.deleteAttachmentsDocs(db, uniqueIds);
+      const dueIds = this.takeDueIds(db, uniqueIds, timer);
+      if (dueIds.length > 0) {
+        void this.deleteAttachmentsDocs(db, dueIds);
+      }
     }, ATTACHMENT_CLEANUP_DELAY_MS).unref();
-    this.pendingCleanups.add(timer);
+    uniqueIds.forEach((id) => this.pendingCleanups.set(`${db}/${id}`, timer));
+  }
+
+  /** The ids that were not deleted again after `timer` was started. */
+  private takeDueIds(
+    db: string,
+    docIds: string[],
+    timer: NodeJS.Timeout,
+  ): string[] {
+    const dueIds = docIds.filter(
+      (id) => this.pendingCleanups.get(`${db}/${id}`) === timer,
+    );
+    dueIds.forEach((id) => this.pendingCleanups.delete(`${db}/${id}`));
+    return dueIds;
   }
 
   private async deleteAttachmentsDocs(
