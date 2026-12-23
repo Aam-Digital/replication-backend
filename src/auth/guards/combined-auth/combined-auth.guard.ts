@@ -120,9 +120,8 @@ function hasCredentials(req: Request): boolean {
 }
 
 /**
- * The auth cookie is httpOnly, so the client cannot remove an invalid one itself.
- * Expire it, so that the client is not stuck with `401` responses (e.g. on a public form)
- * until the cookie expires.
+ * Remove a leftover auth cookie along with a `401`:
+ * it is httpOnly, so the client cannot remove it itself.
  */
 function clearInvalidCookie(req: Request, res: Response | undefined): void {
   if (req.cookies?.[TOKEN_KEY] && res?.clearCookie) {

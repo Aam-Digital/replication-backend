@@ -14,6 +14,9 @@ export const COOKIE_EXPIRATION_SECONDS = 60 * 60 * 2;
  *   and limit the total length of a session.
  * - CombinedAuthGuard has to check a Bearer token before the cookie,
  *   so that a leftover cookie does not decide who the request runs as.
+ * - JwtCookieStrategy has to fail the request if the user profile cannot be loaded,
+ *   instead of continuing without projects.
+ * - CookieService has to set `secure` and `sameSite`.
  */
 export const COOKIE_LOGIN_ENABLED = false;
 
