@@ -283,6 +283,10 @@ describe('PermissionService', () => {
         { action: ['read', 'create', 'update', 'delete'], subject: 'all' },
       ],
       'manage on _design': [{ action: 'manage', subject: '_design' }],
+      'manage but not delete on all': [
+        { action: 'manage', subject: 'all' },
+        { action: 'delete', subject: 'all', inverted: true },
+      ],
     };
 
     describe.each(['app', 'app-attachments'])('in %s', (db) => {
@@ -295,6 +299,8 @@ describe('PermissionService', () => {
         ['update', 'manage on _design', true],
         ['delete', 'manage on _design', true],
         ['read', 'manage on _design', false],
+        ['update', 'manage but not delete on all', true],
+        ['delete', 'manage but not delete on all', false],
       ])(
         'should decide %s with permission to %s: %s',
         async (action, permission, expected) => {

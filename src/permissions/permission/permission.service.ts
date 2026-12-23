@@ -100,6 +100,11 @@ function isDesignDocWrite(action: Action, doc: DatabaseDocument): boolean {
   return action !== 'read' && !!doc._id?.startsWith('_design/');
 }
 
+/** Checks `action` as well, because CASL ignores inverted rules of single actions for `manage`. */
+function canWriteDesignDoc(ability: DocumentAbility, action: Action): boolean {
+  return ability.can('manage', '_design') && ability.can(action, '_design');
+}
+
 /**
  * Service that creates ability objects which can be used to check permissions.
  *
@@ -214,7 +219,7 @@ export class PermissionService {
     const entities = await this.fetchEntities(entityDbOf(db), docs);
     return (action, doc) => {
       if (isDesignDocWrite(action, doc)) {
-        return ability.can('manage', '_design');
+        return canWriteDesignDoc(ability, action);
       }
       const entity = entities.get(doc._id!);
       if (!entity) {
@@ -240,7 +245,7 @@ export class PermissionService {
     const ability = this.getAbilityFor(user);
     return (action, doc) =>
       isDesignDocWrite(action, doc)
-        ? ability.can('manage', '_design')
+        ? canWriteDesignDoc(ability, action)
         : ability.can(action, doc);
   }
 
