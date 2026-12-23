@@ -34,6 +34,15 @@ export class InfoEndpointsController {
   }
 
   /**
+   * health status of the CouchDB, e.g. for uptime monitors
+   * can be accessed without logging in
+   */
+  @Get('_up')
+  up() {
+    return this.couchdbService.get('_up');
+  }
+
+  /**
    * returns information about a single DB
    * can be accessed without logging in
    * @param db

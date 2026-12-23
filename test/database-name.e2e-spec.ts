@@ -98,7 +98,7 @@ describe('Database name in the route (e2e)', () => {
       it.each([
         ['GET', '/_all_dbs'],
         ['HEAD', '/_all_dbs'],
-        ['GET', '/_up'],
+        ['GET', '/_up/x'],
         ['GET', '/_users'],
         ['GET', '/_users/_all_docs'],
         ['GET', '/_users/org.couchdb.user:x'],
@@ -129,6 +129,24 @@ describe('Database name in the route (e2e)', () => {
           .get(path)
           .set(...basicAuth('user', 'user-pw'))
           .expect(200);
+      },
+    );
+  });
+
+  describe('the health check /_up', () => {
+    afterEach(() => (ctx.couch.up = true));
+
+    it.each([
+      ['get', true, 200],
+      ['head', true, 200],
+      ['get', false, 404],
+      ['head', false, 404],
+    ] as const)(
+      'answers an anonymous %s with CouchDB ready: %s as %s',
+      async (method, up, status) => {
+        ctx.couch.up = up;
+
+        await request(ctx.app.getHttpServer())[method]('/_up').expect(status);
       },
     );
   });
