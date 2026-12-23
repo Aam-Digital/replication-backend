@@ -597,6 +597,23 @@ describe('DesignDocumentController', () => {
         },
       );
 
+      it.each([
+        [{ attachments: 'true' }, undefined],
+        [{ attachments: 'true', include_docs: 'true' }, 'true'],
+      ])(
+        'loads files only for docs it returns (%j)',
+        async (params, attachments) => {
+          await query([viewRow('Child:1')], { ...page, ...params });
+
+          const [[, , sentParams]] = [
+            ...jest.mocked(mockCouchDBService.get).mock.calls,
+            ...jest.mocked(mockCouchDBService.getStream).mock.calls,
+          ];
+          expect(sentParams).toMatchObject({ include_docs: 'true' });
+          expect(sentParams?.attachments).toBe(attachments);
+        },
+      );
+
       it.each<[string, object, boolean, boolean]>([
         // description, row, returned without docs, returned with docs
         [
