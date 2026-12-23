@@ -10,14 +10,14 @@ import { DatabaseDocument } from '../../replication/bulk-document/couchdb-dtos/b
 
 /**
  * Query parameters accepted on a view request. Values arrive as raw
- * query-string strings (Express does not parse them) and are forwarded to
- * CouchDB as-is, so they keep CouchDB's own JSON-encoded-string wire format
- * (e.g. `startkey=%22foo%22`) rather than being decoded here.
+ * query-string strings (Express does not parse them) and keep CouchDB's own
+ * JSON-encoded-string wire format (e.g. `startkey=%22foo%22`) rather than
+ * being decoded here.
  *
- * Only the fields this backend actually inspects (`include_docs`, `limit`,
- * `skip`) are typed explicitly; everything else CouchDB accepts (`key`,
- * `startkey`, `endkey`, `descending`, `group`, ...) passes through untouched
- * via the index signature.
+ * For users with restricted read permissions, `include_docs`, `limit` and
+ * `skip` can be replaced and `attachments` removed in the request to CouchDB.
+ * Everything else CouchDB accepts (`key`, `startkey`, `endkey`, `descending`,
+ * `group`, ...) is forwarded unchanged via the index signature.
  */
 export interface ViewQueryParams {
   include_docs?: string | string[];
