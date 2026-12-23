@@ -398,6 +398,21 @@ describe('BulkDocumentService', () => {
       },
     );
 
+    it('forwards an attachments doc that is created again after its deletion', async () => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      stubCouchdb({ existing: [childDoc], attachments: [deleted(childDoc)] });
+
+      await service.handleBulkDocs(
+        { new_edits: true, docs: [{ _id: 'Child:1' }] },
+        normalUser,
+        'app-attachments',
+      );
+
+      expect(forwardedIds()).toEqual(['Child:1']);
+    });
+
     it('rejects a percent-encoded db name, which CouchDB would decode to the attachments db', async () => {
       jest
         .spyOn(mockRulesService, 'getRulesForUser')
@@ -434,7 +449,10 @@ describe('BulkDocumentService', () => {
             normalUser,
             'app',
           ),
-        ).rejects.toMatchObject({ status: 502 });
+        ).rejects.toMatchObject({
+          status: 502,
+          message: 'Lookup of existing docs returned no list of rows',
+        });
         expect(bulkDocsCalls()).toHaveLength(0);
       },
     );
@@ -723,7 +741,12 @@ function allDocsResponse(
     rows: keys.map((key) => {
       const doc = docs.find((d) => d._id === key);
       return doc
-        ? { id: key, key, value: { rev: doc._rev }, doc }
+        ? {
+            id: key,
+            key,
+            value: { rev: doc._rev, deleted: doc._deleted },
+            doc: doc._deleted ? null : doc,
+          }
         : { key, error: 'not_found' };
     }),
   };

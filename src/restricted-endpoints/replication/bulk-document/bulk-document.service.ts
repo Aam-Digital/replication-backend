@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { BulkGetResult, ErrorDoc, OkDoc } from './couchdb-dtos/bulk-get.dto';
 import {
   AllDocsRequest,
@@ -173,7 +173,7 @@ export class BulkDocumentService {
    * Fetch the current revision of every doc in the request (for permission
    * checks and as the audit "before" state), keyed by `_id`.
    *
-   * @throws HttpException (502) if CouchDB's answer has no list of rows, as it
+   * @throws BadGatewayException if CouchDB's answer has no list of rows, as it
    *   does not tell which docs exist
    */
   private async fetchExistingDocs(
@@ -194,10 +194,13 @@ export class BulkDocumentService {
       ),
     );
     if (!Array.isArray(response?.rows)) {
-      throw new HttpException(
-        { error: 'bad_gateway', reason: 'unusable response from the database' },
-        HttpStatus.BAD_GATEWAY,
-      );
+      const error = new BadGatewayException({
+        error: 'bad_gateway',
+        reason: 'unusable response from the database',
+      });
+      // not part of the response, only used to group the error in Sentry
+      error.message = 'Lookup of existing docs returned no list of rows';
+      throw error;
     }
     const existingDocs = new Map<string, DatabaseDocument>();
     for (const row of response.rows) {
@@ -240,7 +243,7 @@ export class BulkDocumentService {
     if (deniedIds.length > 0) {
       // The client gets a `forbidden` result for these, but its local copy
       // keeps the rejected change. Log to make this traceable.
-      this.logger.warn(`_bulk_docs: dropped doc(s) without write permission`, {
+      this.logger.warn(`_bulk_docs: refused doc(s) the user may not write`, {
         user: user?.name,
         ids: deniedIds,
         actions: deniedActions,
@@ -276,9 +279,10 @@ function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
 }
 
 /**
- * What happens to a submitted doc: written to CouchDB, refused for missing
- * permissions, or not writable through this proxy at all (no `_id` or a
- * non-replicable prefix such as `_design/`).
+ * What happens to a submitted doc: written to CouchDB, refused (for missing
+ * permissions or, in an attachments db, because it is not new, see {@link isNewDoc}),
+ * or not writable through this proxy at all (no `_id` or a non-replicable prefix
+ * such as `_design/`).
  */
 type WriteDecision = 'forward' | 'deny' | 'ignore';
 
