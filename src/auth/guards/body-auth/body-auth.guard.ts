@@ -1,9 +1,13 @@
 import { ExecutionContext, Injectable, Optional } from '@nestjs/common';
 import { AuthGuard, AuthModuleOptions } from '@nestjs/passport';
-import { CookieService } from '../../cookie/cookie.service';
+import {
+  COOKIE_LOGIN_ENABLED,
+  CookieService,
+} from '../../cookie/cookie.service';
 
 /**
- * Use the {@link BodyAuthStrategy} for validation and sets a user cookie.
+ * Use the {@link BodyAuthStrategy} for validation
+ * and sets a user cookie if {@link COOKIE_LOGIN_ENABLED}.
  */
 @Injectable()
 export class BodyAuthGuard extends AuthGuard('local') {
@@ -16,8 +20,9 @@ export class BodyAuthGuard extends AuthGuard('local') {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const canActivate = await (super.canActivate(context) as Promise<boolean>);
-    // Set the cookie after successful authentication
-    this.cookieService.addResponseCookie(context);
+    if (COOKIE_LOGIN_ENABLED) {
+      this.cookieService.addResponseCookie(context);
+    }
     return canActivate;
   }
 }

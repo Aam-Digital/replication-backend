@@ -136,15 +136,6 @@ describe('Replication endpoints (e2e)', () => {
         .get('/app/_changes')
         .set('Authorization', 'Bearer invalid-token')
         .expect(401);
-
-      const invalidCookie = await request(ctx.app.getHttpServer())
-        .get('/app/_changes')
-        .set('Cookie', 'access_token=invalid-token')
-        .expect(401);
-      // the httpOnly cookie is cleared, so the client can continue anonymously
-      expect(invalidCookie.headers['set-cookie']?.[0]).toMatch(
-        /^access_token=;.*Expires=Thu, 01 Jan 1970/,
-      );
     });
 
     it('does not report lost permissions to anonymous users', async () => {
