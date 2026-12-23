@@ -204,6 +204,7 @@ export class PermissionService {
    * `read` is more sensitive and checked strictly.
    *
    * In every db, any write to a design doc needs `manage` permission for `_design`.
+   * Conditions of the rules are not evaluated for this.
    */
   async checkerFor(
     user: UserInfo,
