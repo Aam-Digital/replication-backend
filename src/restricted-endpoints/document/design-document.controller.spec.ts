@@ -370,14 +370,14 @@ describe('DesignDocumentController', () => {
         'search_index',
         'by_name',
         requestingUser,
-        { limit: '2', skip: '5', include_docs: 'true' },
+        { limit: '30', skip: '5', include_docs: 'true' },
         res,
       );
 
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 5, limit: 10 }, // remaining(2) * INTERNAL_LIMIT_MULTIPLIER(5)
+        { include_docs: 'true', skip: 5, limit: 150 }, // remaining(30) * INTERNAL_LIMIT_MULTIPLIER(5)
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:1', 'Child:2']);
@@ -409,12 +409,12 @@ describe('DesignDocumentController', () => {
         res,
       );
 
-      // internal limit = 2 * 5 = 10, single call at skip=0
+      // internal limit = MIN_INTERNAL_LIMIT(100), single call at skip=0
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       expect(mockCouchDBService.get).toHaveBeenCalledWith(
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 0, limit: 10 },
+        { include_docs: 'true', skip: 0, limit: 100 },
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:1', 'Child:3']);
@@ -425,14 +425,14 @@ describe('DesignDocumentController', () => {
 
     it('issues a follow-up internal request when a whole batch is denied', async () => {
       const deniedBatch = {
-        total_rows: 20,
+        total_rows: 102,
         offset: 0,
-        rows: Array.from({ length: 10 }, (_, i) => row(`Child:${i}`, false)),
+        rows: Array.from({ length: 100 }, (_, i) => row(`Child:${i}`, false)),
       };
       const permittedBatch = {
-        total_rows: 20,
-        offset: 10,
-        rows: [row('Child:10', true), row('Child:11', true)],
+        total_rows: 102,
+        offset: 100,
+        rows: [row('Child:100', true), row('Child:101', true)],
       };
       jest
         .spyOn(mockCouchDBService, 'get')
@@ -454,23 +454,60 @@ describe('DesignDocumentController', () => {
         1,
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 0, limit: 10 },
+        { include_docs: 'true', skip: 0, limit: 100 },
       );
       expect(mockCouchDBService.get).toHaveBeenNthCalledWith(
         2,
         databaseName,
         ['_design/search_index', '_view', 'by_name'],
-        { include_docs: 'true', skip: 10, limit: 10 },
+        { include_docs: 'true', skip: 100, limit: 100 },
       );
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual([
-        'Child:10',
-        'Child:11',
+        'Child:100',
+        'Child:101',
       ]);
-      // raw examined = 10 (denied batch) + 2 (permitted batch) = 12
-      // offset = firstBatchOffset(0) + 12 - 2 = 10
-      expect(result.offset).toBe(10);
+      // raw examined = 100 (denied batch) + 2 (permitted batch) = 102
+      // offset = firstBatchOffset(0) + 102 - 2 = 100
+      expect(result.offset).toBe(100);
     });
+
+    it.each([
+      [0, []],
+      [3, ['Child:500']],
+    ])(
+      'needs few requests for limit=1 with 500 denied rows before %d permitted ones',
+      async (permittedCount, expectedIds) => {
+        const rows = Array.from({ length: 500 + permittedCount }, (_, i) =>
+          row(`Child:${i}`, i >= 500),
+        );
+        jest
+          .spyOn(mockCouchDBService, 'get')
+          .mockImplementation((_db, _path, { skip, limit }: any) =>
+            of({
+              total_rows: rows.length,
+              offset: skip,
+              rows: rows.slice(skip, skip + limit),
+            } as any),
+          );
+        const { res, body } = createMockResponse();
+
+        await controller.queryView(
+          databaseName,
+          'search_index',
+          'by_name',
+          requestingUser,
+          { limit: '1', include_docs: 'true' },
+          res,
+        );
+
+        // 5 batches of denied rows and the one after them
+        expect(mockCouchDBService.get).toHaveBeenCalledTimes(6);
+        const result = body();
+        expect(result.rows.map((r: any) => r.id)).toEqual(expectedIds);
+        expect(result.offset).toBe(500);
+      },
+    );
 
     it('stops and returns fewer rows than limit when the view is exhausted', async () => {
       jest.spyOn(mockCouchDBService, 'get').mockReturnValue(
@@ -491,7 +528,7 @@ describe('DesignDocumentController', () => {
         res,
       );
 
-      // CouchDB returned 1 row < internal limit(25) -> exhausted after one call
+      // CouchDB returned 1 row < internal limit(100) -> exhausted after one call
       expect(mockCouchDBService.get).toHaveBeenCalledTimes(1);
       const result = body();
       expect(result.rows.map((r: any) => r.id)).toEqual(['Child:OnlyOne']);

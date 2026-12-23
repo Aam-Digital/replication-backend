@@ -24,6 +24,7 @@ import { PermissionService } from '../../permissions/permission/permission.servi
 import {
   INTERNAL_LIMIT_MULTIPLIER,
   MAX_INTERNAL_LIMIT,
+  MIN_INTERNAL_LIMIT,
 } from '../replication/changes/changes.controller';
 import {
   DatabaseDocument,
@@ -260,7 +261,7 @@ export class DesignDocumentController {
     while (permittedCollected < limit && !stream.isClosed) {
       const remaining = limit - permittedCollected;
       const internalLimit = Math.min(
-        remaining * INTERNAL_LIMIT_MULTIPLIER,
+        Math.max(remaining * INTERNAL_LIMIT_MULTIPLIER, MIN_INTERNAL_LIMIT),
         MAX_INTERNAL_LIMIT,
       );
 
