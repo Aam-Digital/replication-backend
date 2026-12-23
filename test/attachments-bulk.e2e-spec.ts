@@ -1,5 +1,11 @@
 import request from 'supertest';
-import { basicAuth, startTestApp, TestContext } from './utils/test-app';
+import { ATTACHMENT_CLEANUP_DELAY_MS } from '../src/couchdb/attachment-cleanup.service';
+import {
+  basicAuth,
+  startTestApp,
+  TestContext,
+  waitFor,
+} from './utils/test-app';
 
 /**
  * E2E tests for the bulk and replication endpoints on an attachments db, which
@@ -115,6 +121,27 @@ describe('Bulk endpoints on an attachments db (e2e)', () => {
       'Child:10',
       'Note:10',
     ]);
+  });
+
+  it('deletes the attachments doc some time after its entity was deleted', async () => {
+    const _id = 'Child:20';
+    ctx.couch.putDoc('app', { _id });
+    ctx.couch.putDoc('app-attachments', { _id, 'attachment:file': 'data' });
+    const attachmentsDoc = () => ctx.couch.dbs.get('app-attachments')?.get(_id);
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      await request(server())
+        .delete(`/app/${_id}`)
+        .set(...admin)
+        .expect(200);
+      expect(attachmentsDoc()?._deleted).toBeFalsy();
+      jest.advanceTimersByTime(ATTACHMENT_CLEANUP_DELAY_MS);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    await waitFor(() => !!attachmentsDoc()?._deleted);
   });
 
   it('_bulk_docs writes nothing if the lookup of existing docs returns an unusable body', async () => {

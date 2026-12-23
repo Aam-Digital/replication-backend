@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import { CouchdbService } from './couchdb.service';
 import { AllDocsResponse } from '../restricted-endpoints/replication/bulk-document/couchdb-dtos/all-docs.dto';
@@ -11,10 +18,10 @@ import {
 /**
  * Whether `db` holds the files of the entities of another database (`<db>-attachments`).
  *
- * A whole document there is only ever deleted by this server, together with its
- * entity (see {@link AttachmentCleanupService}). Clients may create it and add or remove
- * single files, but not delete or overwrite the whole document: either would destroy all
- * files of a record that itself was not changed at all.
+ * A whole document there is only ever deleted by this server, some time after its
+ * entity was deleted (see {@link AttachmentCleanupService}). Clients may create it and
+ * add or remove single files, but not delete or overwrite the whole document: either
+ * would destroy all files of a record that itself was not changed at all.
  */
 export function isAttachmentsDb(db: string): boolean {
   return db.endsWith('-attachments');
@@ -48,33 +55,75 @@ export function assertPlainDbName(db: string): void {
   }
 }
 
+/** How long the files of a deleted entity are kept, so that they survive an undo. */
+export const ATTACHMENT_CLEANUP_DELAY_MS = 10 * 60 * 1000;
+
 /**
- * Deletes the `<db>-attachments` document that belongs to an entity once the
- * entity itself has been deleted from `<db>`, so files don't outlive their
+ * Deletes the `<db>-attachments` document that belongs to an entity some time
+ * after the entity itself has been deleted from `<db>`
+ * (see {@link ATTACHMENT_CLEANUP_DELAY_MS}), so files don't outlive their
  * entity (see the permission-race described in
  * https://github.com/Aam-Digital/replication-backend/issues/317: deleting
  * client-side races replication and can leave attachments permanently
  * undeletable through the normal API).
  *
  * Best-effort: a failure here must never fail the entity delete that
- * triggered it. Existing orphans left by earlier deletes (or by a cleanup
- * that failed) are handled separately by a manual sweep, not retried here.
+ * triggered it, and a restart during the delay leaves the files behind.
+ * Existing orphans left by earlier deletes (or by a cleanup that failed) are
+ * handled separately by a manual sweep, not retried here.
  */
 @Injectable()
-export class AttachmentCleanupService {
+export class AttachmentCleanupService implements OnModuleDestroy {
   private readonly logger = new Logger(AttachmentCleanupService.name);
+
+  /** The latest timer of each deleted entity, by `<db>/<id>`. */
+  private readonly pendingCleanups = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly couchdbService: CouchdbService) {}
 
+  onModuleDestroy(): void {
+    this.pendingCleanups.forEach((timer) => clearTimeout(timer));
+    this.pendingCleanups.clear();
+  }
+
   /**
-   * Delete the `<db>-attachments` documents for the given (already deleted)
-   * entity ids, if they exist.
+   * Schedule deleting the `<db>-attachments` documents for the given (already
+   * deleted) entity ids. Entities restored until then keep their files, and
+   * deleting an entity again restarts its delay.
    */
-  async cleanupForDeletedDocs(db: string, docIds: string[]): Promise<void> {
+  cleanupForDeletedDocs(db: string, docIds: string[]): void {
     if (docIds.length === 0) {
       return;
     }
 
+    // the same id can appear more than once in a bulk write
+    const uniqueIds = [...new Set(docIds)];
+    const timer = setTimeout(() => {
+      const dueIds = this.takeDueIds(db, uniqueIds, timer);
+      if (dueIds.length > 0) {
+        void this.deleteAttachmentsDocs(db, dueIds);
+      }
+    }, ATTACHMENT_CLEANUP_DELAY_MS).unref();
+    uniqueIds.forEach((id) => this.pendingCleanups.set(`${db}/${id}`, timer));
+  }
+
+  /** The ids that were not deleted again after `timer` was started. */
+  private takeDueIds(
+    db: string,
+    docIds: string[],
+    timer: NodeJS.Timeout,
+  ): string[] {
+    const dueIds = docIds.filter(
+      (id) => this.pendingCleanups.get(`${db}/${id}`) === timer,
+    );
+    dueIds.forEach((id) => this.pendingCleanups.delete(`${db}/${id}`));
+    return dueIds;
+  }
+
+  private async deleteAttachmentsDocs(
+    db: string,
+    docIds: string[],
+  ): Promise<void> {
     const attachmentsDb = `${db}-attachments`;
     try {
       const confirmedIds = await this.filterStillDeleted(db, docIds);
@@ -89,7 +138,7 @@ export class AttachmentCleanupService {
       );
       const docs = (revs.rows ?? [])
         // unknown keys come back as {key, error: "not_found"} rows without a value
-        .filter((row) => row.value?.rev)
+        .filter((row) => row.value?.rev && !row.value.deleted)
         .map((row) => ({ _id: row.id, _rev: row.value.rev, _deleted: true }));
       if (docs.length === 0) {
         return;
@@ -103,8 +152,15 @@ export class AttachmentCleanupService {
           },
         ),
       );
-      this.logFailedDeletes(attachmentsDb, result);
+      this.logResult(attachmentsDb, result);
     } catch (err) {
+      if (
+        err instanceof HttpException &&
+        err.getStatus() === HttpStatus.NOT_FOUND
+      ) {
+        // not every db has an attachments db
+        return;
+      }
       this.logger.warn(
         `Failed to clean up ${attachmentsDb} for ${docIds.length} deleted doc(s)`,
         { docIds, error: err instanceof Error ? err.message : err },
@@ -116,9 +172,8 @@ export class AttachmentCleanupService {
    * A delete tombstone can be accepted as a non-winning revision when the
    * same document has a conflicting, still-live edit - offline conflicts are
    * a normal occurrence for a syncing app, and CouchDB reports that as a
-   * plain success, not an error. Re-checking `db` right before deleting
-   * confirms the entity isn't actually still alive under a different
-   * revision.
+   * plain success, not an error. The entity can also have been restored since.
+   * Re-checking `db` right before deleting confirms it is actually gone.
    */
   private async filterStillDeleted(
     db: string,
@@ -129,21 +184,21 @@ export class AttachmentCleanupService {
         keys: docIds,
       }),
     );
-    const liveIds = new Set(
-      (response.rows ?? [])
-        .filter((row) => row.value?.rev)
-        .map((row) => row.id),
-    );
-    return docIds.filter((id) => !liveIds.has(id));
+    return (response.rows ?? [])
+      .filter((row) => row.value?.deleted)
+      .map((row) => row.id);
   }
 
-  private logFailedDeletes(
-    attachmentsDb: string,
-    result: BulkDocsResponse,
-  ): void {
-    const failures = (result ?? []).filter(
+  private logResult(attachmentsDb: string, result: BulkDocsResponse): void {
+    const failures = result.filter(
       (entry): entry is DocError => !!(entry as DocError).error,
     );
+    const deletedCount = result.length - failures.length;
+    if (deletedCount > 0) {
+      this.logger.log(
+        `Deleted ${deletedCount} attachment doc(s) of deleted records in ${attachmentsDb}`,
+      );
+    }
     if (failures.length > 0) {
       this.logger.warn(
         `Failed to delete ${failures.length} attachment doc(s) in ${attachmentsDb}`,
@@ -157,13 +212,13 @@ export class AttachmentCleanupService {
    * write: only the docs that were both marked `_deleted` and actually
    * succeeded are cleaned up.
    */
-  async cleanupForBulkWrite(
+  cleanupForBulkWrite(
     db: string,
     written: BulkDocsRequest,
     response: BulkDocsResponse,
-  ): Promise<void> {
+  ): void {
     const deletedIds = this.successfullyDeletedIds(written, response);
-    await this.cleanupForDeletedDocs(db, deletedIds);
+    this.cleanupForDeletedDocs(db, deletedIds);
   }
 
   /**

@@ -7,7 +7,8 @@ export class AllDocsRequest {
 export class DocMetaInf {
   id!: string;
   key!: string;
-  value!: { rev: string };
+  /** deleted docs are only returned when requested through `keys` */
+  value!: { rev: string; deleted?: boolean };
   doc?: DatabaseDocument;
 }
 
