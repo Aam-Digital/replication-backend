@@ -9,7 +9,7 @@ argument-hint: <pr-url-or-number> (optional, defaults to the PR of the current b
 The workflow is shared with `ndb-core` and kept only there. Load it and follow it from its
 first section on:
 
-```
+```bash
 gh api "repos/Aam-Digital/ndb-core/contents/.claude/skills/review-pull-request/SKILL.md" -H "Accept: application/vnd.github.raw"
 ```
 
