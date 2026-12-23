@@ -2,8 +2,9 @@ import request from 'supertest';
 import { basicAuth, startTestApp, TestContext } from './utils/test-app';
 
 /**
- * A database name that CouchDB would decode to a different database than the
- * one this server checked permissions for is refused on every `:db` route.
+ * Anything but the regular name of a database is refused on every `:db` route:
+ * permission checks compare names literally, and a leading `_` marks CouchDB's
+ * system databases and server endpoints.
  */
 describe('Database name in the route (e2e)', () => {
   let ctx: TestContext;
@@ -31,7 +32,7 @@ describe('Database name in the route (e2e)', () => {
     );
   }
 
-  // `%252D` reaches this server as `%2D`, which CouchDB decodes to `-`
+  // `%252D` reaches this server as the literal text `%2D`
   const encodedDb = 'app%252Dattachments';
 
   it.each([
@@ -64,7 +65,7 @@ describe('Database name in the route (e2e)', () => {
       .expect(400);
 
     if (method !== 'HEAD') {
-      expect(res.body.message).toBe('illegal_database_name');
+      expect(res.body.error).toBe('illegal_database_name');
     }
     expect(forwardedRequests()).toEqual([]);
   });
@@ -80,6 +81,81 @@ describe('Database name in the route (e2e)', () => {
       .set(...basicAuth('admin', 'admin-pw'))
       .expect(400);
     expect(forwardedRequests()).toEqual([]);
+  });
+
+  describe('names starting with an underscore', () => {
+    /** requests CouchDB received, without logins and the app's own reads of `app` */
+    function couchRequests(): string[] {
+      return ctx.couch.requests
+        .map((r) => `${r.method} ${r.url}`)
+        .filter((r) => !/^\w+ \/(_session|app)\b/.test(r));
+    }
+
+    describe.each<[string, [string, string] | undefined]>([
+      ['anonymous', undefined],
+      ['logged-in', basicAuth('admin', 'admin-pw')],
+    ])('for %s users', (_case, auth) => {
+      it.each([
+        ['GET', '/_all_dbs'],
+        ['HEAD', '/_all_dbs'],
+        ['GET', '/_up/x'],
+        ['GET', '/_users'],
+        ['GET', '/_users/_all_docs'],
+        ['GET', '/_users/org.couchdb.user:x'],
+        ['PUT', '/_users/org.couchdb.user:x'],
+        ['POST', '/_users/_bulk_docs'],
+        ['GET', '/_node/_local/x'],
+        ['PUT', '/_node/_local/x'],
+        ['GET', '/_node/_local%2Fx'],
+        ['GET', '/%5Fnode/_local/x'],
+        ['POST', '/admin/clear_local/_users'],
+      ])('refuses %s %s without forwarding it', async (method, path) => {
+        const req = request(ctx.app.getHttpServer())[
+          method.toLowerCase() as 'get'
+        ](path);
+        if (auth) req.set(...auth);
+        await req
+          .send(method === 'GET' || method === 'HEAD' ? undefined : {})
+          .expect(400);
+
+        expect(couchRequests()).toEqual([]);
+      });
+    });
+
+    it.each(['/', '/_session', '/_features'])(
+      "still answers this server's own endpoint %s",
+      async (path) => {
+        await request(ctx.app.getHttpServer())
+          .get(path)
+          .set(...basicAuth('user', 'user-pw'))
+          .expect(200);
+      },
+    );
+  });
+
+  describe('the health check /_up', () => {
+    afterEach(() => (ctx.couch.up = true));
+
+    it.each([
+      ['get', true, 200],
+      ['head', true, 200],
+      ['get', false, 404],
+      ['head', false, 404],
+    ] as const)(
+      'answers an anonymous %s with CouchDB ready: %s as %s',
+      async (method, up, status) => {
+        ctx.couch.up = up;
+
+        const res = await request(ctx.app.getHttpServer())
+          [method]('/_up')
+          .expect(status);
+        if (method === 'get') {
+          expect(res.body).toEqual(
+            up ? { status: 'ok' } : { status: 'maintenance_mode' },
+          );
+        }
+      },
+    );
   });
 
   it('accepts plain database names', async () => {

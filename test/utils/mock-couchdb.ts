@@ -38,6 +38,8 @@ export class MockCouchDb {
    * (403), or a populated key map.
    */
   jwtKeysConfig: Record<string, string> | 'forbidden' | undefined = undefined;
+  /** whether /_up reports CouchDB as ready (else 404, as in maintenance mode) */
+  up = true;
   /** db name -> docId -> latest change seq */
   private readonly changeSeqs = new Map<string, Map<string, number>>();
   private readonly seqCounters = new Map<string, number>();
@@ -331,6 +333,13 @@ export class MockCouchDb {
 
     this.app.get('/', (req, res) => {
       res.json({ couchdb: 'Welcome', version: 'mock' });
+    });
+
+    this.app.get('/_up', (req, res) => {
+      if (!this.up) {
+        return res.status(404).json({ status: 'maintenance_mode' });
+      }
+      res.json({ status: 'ok' });
     });
 
     // simulates CouchDB's server-admin-only [jwt_keys] config section, used

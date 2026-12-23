@@ -34,6 +34,15 @@ export class InfoEndpointsController {
   }
 
   /**
+   * health status of the CouchDB, e.g. for uptime monitors
+   * can be accessed without logging in
+   */
+  @Get('_up')
+  up() {
+    return this.couchdbService.get('_up');
+  }
+
+  /**
    * returns information about a single DB
    * can be accessed without logging in
    * @param db
@@ -46,28 +55,28 @@ export class InfoEndpointsController {
   /**
    * Reads a local document (which are not synced)
    * @param db
-   * @param docId
+   * @param localId id without the `_local/` prefix
    */
   @OnlyAuthenticated()
-  @Get(':db/_local/:docId')
-  getLocalDoc(@Param('db') db: string, @Param('docId') docId: string) {
-    return this.couchdbService.get(db, `_local/${docId}`);
+  @Get(':db/_local/:localId')
+  getLocalDoc(@Param('db') db: string, @Param('localId') localId: string) {
+    return this.couchdbService.get(db, `_local/${localId}`);
   }
 
   /**
    * Updated a local document
    * @param db
-   * @param docId
+   * @param localId id without the `_local/` prefix
    * @param body
    */
   @OnlyAuthenticated()
-  @Put(':db/_local/:docId')
+  @Put(':db/_local/:localId')
   putLocalDoc(
     @Param('db') db: string,
-    @Param('docId') docId: string,
+    @Param('localId') localId: string,
     @Body() body: DatabaseDocument,
   ) {
-    body._id = `_local/${docId}`;
+    body._id = `_local/${localId}`;
     return this.couchdbService.put(db, body);
   }
 
