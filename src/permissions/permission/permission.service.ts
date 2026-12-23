@@ -205,6 +205,8 @@ export class PermissionService {
    *
    * In every db, any write to a design doc needs `manage` permission for `_design`.
    * Conditions of the rules are not evaluated for this.
+   * Only `POST /<db>/_index` does not use this check: any logged-in user may create an
+   * index for `_find`.
    */
   async checkerFor(
     user: UserInfo,
