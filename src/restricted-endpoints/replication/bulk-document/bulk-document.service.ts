@@ -1,10 +1,6 @@
-import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { BulkGetResult, ErrorDoc, OkDoc } from './couchdb-dtos/bulk-get.dto';
-import {
-  AllDocsRequest,
-  AllDocsResponse,
-  DocMetaInf,
-} from './couchdb-dtos/all-docs.dto';
+import { DocMetaInf } from './couchdb-dtos/all-docs.dto';
 import {
   BulkDocsRequest,
   BulkDocsResponse,
@@ -114,7 +110,10 @@ export class BulkDocumentService {
     db: string,
   ): Promise<BulkDocsResponse> {
     assertPlainDbName(db);
-    const existingDocs = await this.fetchExistingDocs(request.docs, db);
+    const existingDocs = await this.permissionService.fetchExistingDocs(
+      db,
+      request.docs,
+    );
     const can = await this.permissionService.checkerFor(user, db, request.docs);
     const decisions = this.decideWrites(request, user, existingDocs, db, can);
     const forwarded: BulkDocsRequest = {
@@ -169,51 +168,6 @@ export class BulkDocumentService {
         ? couchdbResponse[next++]
         : forbiddenResult(doc),
     );
-  }
-
-  /**
-   * Fetch the current revision of every doc in the request (for permission
-   * checks and as the audit "before" state), keyed by `_id`.
-   *
-   * @throws BadGatewayException if CouchDB's answer has no list of rows, as it
-   *   does not tell which docs exist
-   */
-  private async fetchExistingDocs(
-    docs: DatabaseDocument[],
-    db: string,
-  ): Promise<Map<string, DatabaseDocument>> {
-    const allDocsRequest: AllDocsRequest = {
-      keys: docs.map((doc) => doc._id).filter((id): id is string => !!id),
-    };
-    const response = await firstValueFrom(
-      this.couchdbService.post<AllDocsResponse>(
-        db,
-        '_all_docs',
-        allDocsRequest,
-        {
-          include_docs: true,
-        },
-      ),
-    );
-    if (!Array.isArray(response?.rows)) {
-      const error = new BadGatewayException(
-        {
-          error: 'bad_gateway',
-          reason: 'unusable response from the database',
-        },
-        { cause: new Error(`CouchDB sent ${describeUnusableBody(response)}`) },
-      );
-      // not part of the response, only used to group the error in Sentry
-      error.message = 'Lookup of existing docs returned no list of rows';
-      throw error;
-    }
-    const existingDocs = new Map<string, DatabaseDocument>();
-    for (const row of response.rows) {
-      if (row.doc) {
-        existingDocs.set(row.id, row.doc);
-      }
-    }
-    return existingDocs;
   }
 
   /** Decide for each submitted doc (by position) whether it is forwarded to CouchDB. */
@@ -281,24 +235,6 @@ export class BulkDocumentService {
 /** The document of a successful `_bulk_get` result entry; errors have none. */
 function okDocs(docResult: OkDoc | ErrorDoc): DatabaseDocument[] {
   return 'ok' in docResult ? [docResult.ok] : [];
-}
-
-/**
- * The kind of an unusable answer and CouchDB's `error` code, but no other content
- * (e.g. `reason`, ids or keys), as that can hold personal data of records.
- */
-function describeUnusableBody(body: unknown): string {
-  if (body === null) {
-    return 'null';
-  }
-  if (typeof body === 'string') {
-    return `string, ${body.length} characters`;
-  }
-  const error = (body as { error?: unknown } | undefined)?.error;
-  if (typeof error === 'string') {
-    return `object, error: ${error}`;
-  }
-  return Array.isArray(body) ? 'array' : typeof body;
 }
 
 /**

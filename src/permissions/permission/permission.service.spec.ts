@@ -276,6 +276,31 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('fetchExistingDocs', () => {
+    it.each<[string, unknown, string]>([
+      ['an empty body', '', 'string, 0 characters'],
+      ['null', null, 'null'],
+      ['an array', [1, 2, 3], 'array'],
+      ['an object without rows', {}, 'object'],
+      ['rows that are not an array', { rows: 'x' }, 'object'],
+      [
+        'an error (without exposing its reason)',
+        { error: 'timeout', reason: 'secret' },
+        'object, error: timeout',
+      ],
+    ])('fails if CouchDB answers with %s', async (_case, answer, summary) => {
+      jest.spyOn(mockCouchDBService, 'post').mockReturnValue(of(answer));
+
+      await expect(
+        service.fetchExistingDocs('app', [{ _id: 'Child:1' }]),
+      ).rejects.toMatchObject({
+        status: 502,
+        message: 'Lookup of existing docs returned no list of rows',
+        cause: { message: `CouchDB sent ${summary}` },
+      });
+    });
+  });
+
   describe('canReadAll', () => {
     const everything: DocumentRule = { action: 'manage', subject: 'all' };
 

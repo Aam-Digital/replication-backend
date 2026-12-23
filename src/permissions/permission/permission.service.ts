@@ -6,7 +6,7 @@ import {
   createMongoAbility,
 } from '@casl/ability';
 import { $and, $nor, $not, $or, and, nor, not, or } from '@ucast/mongo2js';
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import {
   assertPlainDbName,
@@ -87,6 +87,24 @@ function withEvaluableConditions(rule: DocumentRule): DocumentRule[] {
 
 function asArray<T>(value: T | T[] | undefined): T[] {
   return value === undefined ? [] : ([value].flat() as T[]);
+}
+
+/**
+ * The kind of an unusable answer and CouchDB's `error` code, but no other content
+ * (e.g. `reason`, ids or keys), as that can hold personal data of records.
+ */
+function describeUnusableBody(body: unknown): string {
+  if (body === null) {
+    return 'null';
+  }
+  if (typeof body === 'string') {
+    return `string, ${body.length} characters`;
+  }
+  const error = (body as { error?: unknown } | undefined)?.error;
+  if (typeof error === 'string') {
+    return `object, error: ${error}`;
+  }
+  return Array.isArray(body) ? 'array' : typeof body;
 }
 
 /** Whether `action` is permitted on `doc`, see {@link PermissionService.checkerFor}. */
@@ -287,17 +305,22 @@ export class PermissionService {
     };
   }
 
-  /** The existing (not deleted) docs of `db` with the ids of `docs`, by id. */
+  /**
+   * The existing (not deleted) docs of `db` with the ids of `docs`, by id.
+   *
+   * @throws BadGatewayException if CouchDB's answer has no list of rows, as it
+   *   does not tell which docs exist
+   */
   async fetchExistingDocs(
     db: string,
     docs: DatabaseDocument[],
   ): Promise<Map<string, DatabaseDocument>> {
     const keys = [
-      ...new Set(docs.map((doc) => doc._id).filter((id) => id !== undefined)),
+      ...new Set(docs.map((doc) => doc._id).filter((id): id is string => !!id)),
     ];
-    const entities = new Map<string, DatabaseDocument>();
+    const existingDocs = new Map<string, DatabaseDocument>();
     if (keys.length === 0) {
-      return entities;
+      return existingDocs;
     }
     const response = await firstValueFrom(
       this.couchdbService.post<AllDocsResponse>(
@@ -307,11 +330,23 @@ export class PermissionService {
         { include_docs: true },
       ),
     );
+    if (!Array.isArray(response?.rows)) {
+      const error = new BadGatewayException(
+        {
+          error: 'bad_gateway',
+          reason: 'unusable response from the database',
+        },
+        { cause: new Error(`CouchDB sent ${describeUnusableBody(response)}`) },
+      );
+      // not part of the response, only used to group the error in Sentry
+      error.message = 'Lookup of existing docs returned no list of rows';
+      throw error;
+    }
     for (const row of response.rows) {
       if (row.doc) {
-        entities.set(row.id, row.doc);
+        existingDocs.set(row.id, row.doc);
       }
     }
-    return entities;
+    return existingDocs;
   }
 }
