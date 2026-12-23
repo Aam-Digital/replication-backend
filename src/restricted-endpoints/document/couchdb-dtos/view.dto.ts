@@ -20,6 +20,12 @@ import { DatabaseDocument } from '../../replication/bulk-document/couchdb-dtos/b
  * `group`, ...) is forwarded unchanged via the index signature.
  */
 export interface ViewQueryParams {
+  /**
+   * Whether to return the full document with each row.
+   *
+   * A string because query params are text (`"true"`, in any casing, instead of
+   * `true`), and an array if the client repeats the param.
+   */
   include_docs?: string | string[];
   limit?: string;
   skip?: string;
