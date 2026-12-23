@@ -47,6 +47,11 @@ function makeService(opts?: { existingDoc?: any; ability?: DocumentAbility }) {
   return { service, couchdb, permission, audit, attachmentCleanup };
 }
 
+const nameOnlyAbility = createDocumentAbility(
+  [{ subject: 'Child', action: ['read', 'update'], fields: ['name'] }],
+  { detectSubjectType: detectDocumentType },
+);
+
 it('records a create when the document does not exist yet', async () => {
   const { service, audit } = makeService();
   const doc = { _id: 'Child:1', name: 'A' };
@@ -62,17 +67,16 @@ it('records a create when the document does not exist yet', async () => {
 });
 
 it('records an update with the deep-cloned before-state (pre-mutation)', async () => {
-  const ability = createDocumentAbility(
-    [{ subject: 'Child', action: ['read', 'update'], fields: ['name'] }],
-    { detectSubjectType: detectDocumentType },
-  );
   const existingDoc = { _id: 'Child:1', _rev: '1-a', name: 'A' };
-  const { service, audit } = makeService({ existingDoc, ability });
+  const { service, audit } = makeService({
+    existingDoc,
+    ability: nameOnlyAbility,
+  });
 
   await service.putDocument(
     'app',
     'Child:1',
-    { _id: 'Child:1', name: 'B' },
+    { _id: 'Child:1', _rev: '1-a', name: 'B' },
     user,
   );
 
@@ -82,6 +86,43 @@ it('records an update with the deep-cloned before-state (pre-mutation)', async (
   // the existing doc in place into the final written doc
   expect(entry.existingDoc.name).toBe('A');
   expect(entry.newDoc.name).toBe('B');
+});
+
+it.each([
+  ['an outdated _rev in the body', { _rev: '1-old' }, undefined, '1-old'],
+  [
+    'If-Match, which wins over the body',
+    { _rev: '1-old' },
+    '1-match',
+    '1-match',
+  ],
+  ['no revision', {}, undefined, undefined],
+])(
+  "forwards the request's revision for a field-limited user: %s",
+  async (_case, revision, ifMatch, expectedRev) => {
+    const { service, couchdb } = makeService({
+      existingDoc: { _id: 'Child:1', _rev: '2-current', name: 'A' },
+      ability: nameOnlyAbility,
+    });
+
+    await service.putDocument(
+      'app',
+      'Child:1',
+      { ...revision, name: 'B' },
+      user,
+      ifMatch,
+    );
+
+    expect(couchdb.put.mock.calls[0][1]._rev).toBe(expectedRev);
+  },
+);
+
+it('forwards If-Match for a doc that does not exist anymore, instead of recreating it', async () => {
+  const { service, couchdb } = makeService();
+
+  await service.putDocument('app', 'Child:1', { name: 'B' }, user, '1-match');
+
+  expect(couchdb.put.mock.calls[0][1]._rev).toBe('1-match');
 });
 
 it('records a delete with the _deleted after-state', async () => {
