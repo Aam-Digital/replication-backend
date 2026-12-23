@@ -333,8 +333,7 @@ describe('DocumentController', () => {
 
   it('should allow to update a whole document', async () => {
     mockAbility([{ subject: 'Note', action: ['update', 'read'] }]);
-    const docWithUpdatedStatus = Object.assign({}, noteDoc);
-    docWithUpdatedStatus.status = 'done';
+    const docWithUpdatedStatus = { ...noteDoc, status: 'done' };
 
     const response = controller.putDocument(
       mockReq,
@@ -368,15 +367,16 @@ describe('DocumentController', () => {
         conditions: { author: requestingUser.name },
       },
     ]);
-    const docWithUpdatedText = Object.assign({}, noteDoc);
-    docWithUpdatedText.text = 'new text';
-    const docWithUpdatedTextAndStatus = Object.assign({}, docWithUpdatedText);
-    docWithUpdatedTextAndStatus.status = 'done';
+    const docWithUpdatedText = { ...noteDoc, text: 'new text' };
+    const docWithUpdatedTextAndStatus = {
+      ...docWithUpdatedText,
+      status: 'done',
+    };
 
     const response = controller.putDocument(
       mockReq,
       databaseName,
-      docWithUpdatedTextAndStatus._id,
+      noteDoc._id,
       docWithUpdatedTextAndStatus,
       requestingUser,
     );
@@ -405,8 +405,7 @@ describe('DocumentController', () => {
     ]);
     mockPermissionService.isAllowedTo = jest.fn(async () => false);
 
-    const docWithUpdatedText = Object.assign({}, noteDoc);
-    docWithUpdatedText.text = 'new text';
+    const docWithUpdatedText = { ...noteDoc, text: 'new text' };
 
     const response = controller.putDocument(
       mockReq,
