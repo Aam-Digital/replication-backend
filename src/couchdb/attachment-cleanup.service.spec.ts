@@ -154,19 +154,22 @@ describe('AttachmentCleanupService', () => {
 
     it('restarts the delay only for a record that is deleted again', async () => {
       const { service, couchdb } = makeService();
-      const checkedIds = () =>
-        couchdb.post.mock.calls
-          .filter(([db]) => db === 'app')
-          .map(([, , body]) => body.keys);
 
       service.cleanupForDeletedDocs('app', ['Child:1', 'Child:2']);
       await jest.advanceTimersByTimeAsync(ATTACHMENT_CLEANUP_DELAY_MS - 1);
       service.cleanupForDeletedDocs('app', ['Child:1']);
       await jest.advanceTimersByTimeAsync(1);
-      expect(checkedIds()).toEqual([['Child:2']]);
+      // each cleanup checks the source db and looks up the attachments docs
+      expect(couchdb.post).toHaveBeenCalledTimes(2);
+      expect(couchdb.post).toHaveBeenCalledWith('app', '_all_docs', {
+        keys: ['Child:2'],
+      });
 
       await jest.advanceTimersByTimeAsync(ATTACHMENT_CLEANUP_DELAY_MS - 1);
-      expect(checkedIds()).toEqual([['Child:2'], ['Child:1']]);
+      expect(couchdb.post).toHaveBeenCalledTimes(4);
+      expect(couchdb.post).toHaveBeenCalledWith('app', '_all_docs', {
+        keys: ['Child:1'],
+      });
     });
 
     it('drops pending cleanups when the module is destroyed', async () => {
