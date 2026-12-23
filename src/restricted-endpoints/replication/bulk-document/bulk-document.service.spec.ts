@@ -414,6 +414,31 @@ describe('BulkDocumentService', () => {
       expect(mockCouchDBService.post).not.toHaveBeenCalled();
     });
 
+    it.each<[string, unknown]>([
+      ['an empty body', ''],
+      ['null', null],
+      ['an array', [1, 2, 3]],
+      ['an object without rows', {}],
+      ['rows that are not an array', { rows: 'x' }],
+    ])(
+      'fails without writing if the lookup of existing docs returns %s',
+      async (_case, answer) => {
+        jest
+          .spyOn(mockRulesService, 'getRulesForUser')
+          .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+        jest.spyOn(mockCouchDBService, 'post').mockReturnValue(of(answer));
+
+        await expect(
+          service.handleBulkDocs(
+            { new_edits: true, docs: [childDoc] },
+            normalUser,
+            'app',
+          ),
+        ).rejects.toMatchObject({ status: 502 });
+        expect(bulkDocsCalls()).toHaveLength(0);
+      },
+    );
+
     it('returns a result for every submitted doc in its original position', async () => {
       jest
         .spyOn(mockRulesService, 'getRulesForUser')

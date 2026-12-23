@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { BulkGetResult, ErrorDoc, OkDoc } from './couchdb-dtos/bulk-get.dto';
 import {
   AllDocsRequest,
@@ -172,6 +172,9 @@ export class BulkDocumentService {
   /**
    * Fetch the current revision of every doc in the request (for permission
    * checks and as the audit "before" state), keyed by `_id`.
+   *
+   * @throws HttpException (502) if CouchDB's answer has no list of rows, as it
+   *   does not tell which docs exist
    */
   private async fetchExistingDocs(
     docs: DatabaseDocument[],
@@ -190,8 +193,14 @@ export class BulkDocumentService {
         },
       ),
     );
+    if (!Array.isArray(response?.rows)) {
+      throw new HttpException(
+        { error: 'bad_gateway', reason: 'unusable response from the database' },
+        HttpStatus.BAD_GATEWAY,
+      );
+    }
     const existingDocs = new Map<string, DatabaseDocument>();
-    for (const row of response.rows ?? []) {
+    for (const row of response.rows) {
       if (row.doc) {
         existingDocs.set(row.id, row.doc);
       }
