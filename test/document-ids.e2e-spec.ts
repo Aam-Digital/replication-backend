@@ -1,7 +1,12 @@
 import request from 'supertest';
-import { basicAuth, startTestApp, TestContext } from './utils/test-app';
+import {
+  basicAuth,
+  startTestApp,
+  TestContext,
+  waitFor,
+} from './utils/test-app';
 
-type Method = 'get' | 'put' | 'delete';
+type Method = 'get' | 'head' | 'put' | 'delete';
 type Auth = 'user' | 'admin' | 'anonymous';
 
 /**
@@ -25,6 +30,11 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
       });
       couch.putDoc('app-attachments', { _id: 'Note:1' });
     });
+    // the app deletes all `_local` docs shortly after startup
+    await waitFor(
+      () => ctx.couch.requestsFor('GET', '/app/_local_docs').length > 0,
+    );
+    ctx.couch.putDoc('app', { _id: '_local/_checkpoint' });
   });
 
   afterAll(() => ctx.stop());
@@ -157,6 +167,52 @@ describe('Database names and document ids in CouchDB URLs (e2e)', () => {
 
       expect(couchRequests()).toEqual([]);
     });
+  });
+
+  describe('ids starting with an underscore', () => {
+    it.each<[Method, string, Auth]>([
+      ['get', '/app/_security', 'user'],
+      ['head', '/app/_security', 'user'],
+      ['get', '/app/%5Fsecurity', 'user'],
+      ['put', '/app/_all_docs', 'user'],
+      ['delete', '/app/_all_docs', 'anonymous'],
+      ['delete', '/app/_all_docs%2Fx', 'admin'],
+      ['delete', '/app/_design', 'admin'],
+      ['get', '/app/_all_docs/x', 'anonymous'],
+      ['get', '/app-attachments/_all_docs/x', 'user'],
+      ['put', '/app-attachments/_all_docs/x', 'user'],
+      ['delete', '/app-attachments/_all_docs/x', 'admin'],
+      ['get', '/app/_design%2Fsearch/_info', 'admin'],
+      ['delete', '/app/_design/search', 'admin'],
+    ])('refuses %s %s as %s', async (method, url, auth) => {
+      const res = await send(method, url, auth).expect(400);
+
+      if (method !== 'head') expect(res.body.error).toBe('illegal_docid');
+      expect(couchRequests()).toEqual([]);
+    });
+
+    it.each<[Method, string, Auth, number, string]>([
+      ['get', '/app/_design/search', 'user', 404, '_design/search'],
+      ['get', '/app/_design%2Fsearch', 'admin', 404, '_design/search'],
+      ['get', '/app/_local/_checkpoint', 'user', 200, '_local/_checkpoint'],
+      ['put', '/app/_local/_checkpoint', 'user', 200, '_local/_checkpoint'],
+      [
+        'get',
+        '/app/_design%2Fsearch%2F_view%2Fby_name',
+        'admin',
+        404,
+        '_design/search%2F_view%2Fby_name',
+      ],
+    ])(
+      'addresses one document for %s %s as %s',
+      async (method, url, auth, status, couchId) => {
+        await send(method, url, auth).expect(status);
+
+        expect(couchRequests()).toEqual([
+          `${method.toUpperCase()} /app/${couchId}`,
+        ]);
+      },
+    );
   });
 
   describe('valid ids', () => {

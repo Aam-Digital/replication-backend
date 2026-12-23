@@ -61,6 +61,26 @@ function encodeDocId(docId: string): string {
   );
 }
 
+/**
+ * Reject an id from a client that is not the id of a document: CouchDB reserves a
+ * leading `_` for its endpoints, except for the {@link DOC_ID_PREFIXES}.
+ */
+export function assertDocumentId(docId: string): void {
+  if (
+    docId.startsWith('_') &&
+    !DOC_ID_PREFIXES.some((prefix) => docId.startsWith(prefix))
+  ) {
+    throw invalidPathPart('illegal_docid');
+  }
+}
+
+/** Like {@link assertDocumentId}, for a document that holds the files of an entity. */
+export function assertAttachmentsDocumentId(docId: string): void {
+  if (docId.startsWith('_')) {
+    throw invalidPathPart('illegal_docid');
+  }
+}
+
 function encodePathSegment(segment: string, error: string): string {
   if (segment === '' || segment === '.' || segment === '..') {
     throw invalidPathPart(error);

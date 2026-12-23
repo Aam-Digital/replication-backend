@@ -28,7 +28,7 @@ describe('DocumentController', () => {
     header: jest.fn((key: string, value: string) => (headers[key] = value)),
   } as unknown as Req;
 
-  const databaseName = '_users';
+  const databaseName = 'app';
   const userDoc: Record<string, any> = {
     _id: `${COUCHDB_USER_DOC}:testUser`,
     _rev: '1-e0ebfb84005b920488fc7a8cc5470cc0',

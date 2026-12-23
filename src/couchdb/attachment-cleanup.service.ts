@@ -26,14 +26,14 @@ export function entityDbOf(attachmentsDb: string): string {
 }
 
 /**
- * CouchDB's rule for database names (plus `_` system databases), without `/`:
- * a name CouchDB reads exactly as this server does.
+ * CouchDB's rule for database names, without `/`: a name CouchDB reads exactly as
+ * this server does. Names starting with `_` are system databases or server endpoints.
  */
-const PLAIN_DB_NAME = /^_?[a-z][a-z0-9_$()+-]*$/;
+const PLAIN_DB_NAME = /^[a-z][a-z0-9_$()+-]*$/;
 
 /**
- * Reject a database name that CouchDB could read differently than this server does,
- * before {@link isAttachmentsDb} or a permission check relies on it.
+ * Reject a system database and any name that CouchDB could read differently than this
+ * server does, before {@link isAttachmentsDb} or a permission check relies on it.
  *
  * The route param is decoded once and then forwarded to CouchDB as is, which decodes
  * it again: `app%2Dattachments` would pass the check but reach `app-attachments`.

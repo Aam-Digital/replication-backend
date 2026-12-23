@@ -191,6 +191,13 @@ describe('PermissionCheckController', () => {
     ).rejects.toThrow('action is invalid');
   });
 
+  it('should reject an entityId that is not a document id', async () => {
+    await expect(
+      controller.checkPermissions({ userIds: ['u1'], entityId: '_all_docs' }),
+    ).rejects.toThrow(BadRequestException);
+    expect(mockCouchdbService.get).not.toHaveBeenCalled();
+  });
+
   it('should throw BadRequestException when entity document is not found', async () => {
     jest.spyOn(mockCouchdbService, 'get').mockReturnValue({
       subscribe: (observer: any) => {
