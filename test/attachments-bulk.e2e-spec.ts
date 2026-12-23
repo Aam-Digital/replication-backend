@@ -117,6 +117,25 @@ describe('Bulk endpoints on an attachments db (e2e)', () => {
     ]);
   });
 
+  it('_bulk_docs writes nothing if the lookup of existing docs returns an unusable body', async () => {
+    ctx.couch.clearRequestLog();
+    ctx.couch.malformNextAllDocs = true;
+
+    await request(server())
+      .post('/app-attachments/_bulk_docs')
+      .set(...admin)
+      .send({ new_edits: false, docs: [{ _id: 'Child:1' }] })
+      .expect(502);
+
+    expect(
+      ctx.couch.requestsFor('POST', '/app-attachments/_bulk_docs'),
+    ).toHaveLength(0);
+    expect(ctx.couch.dbs.get('app-attachments')?.get('Child:1')).toHaveProperty(
+      ['attachment:file'],
+      'data',
+    );
+  });
+
   it('lists all docs to an admin, also those without an entity', async () => {
     const res = await request(server())
       .get('/app-attachments/_all_docs')

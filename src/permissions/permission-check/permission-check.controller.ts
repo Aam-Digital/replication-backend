@@ -21,7 +21,10 @@ import {
 import { AxiosError } from 'axios';
 import { firstValueFrom } from 'rxjs';
 import { BasicAuthGuard } from '../../auth/guards/basic-auth/basic-auth.guard';
-import { CouchdbService } from '../../couchdb/couchdb.service';
+import {
+  assertDocumentId,
+  CouchdbService,
+} from '../../couchdb/couchdb.service';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import {
   Action,
@@ -134,6 +137,7 @@ export class PermissionCheckController {
     ) {
       throw new BadRequestException('entityId is required');
     }
+    assertDocumentId(body.entityId);
 
     if (
       body.action &&

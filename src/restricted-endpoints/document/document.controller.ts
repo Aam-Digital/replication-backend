@@ -28,9 +28,8 @@ import { DocumentWriteService } from './document-write.service';
 
 /**
  * This controller implements endpoints to interact with single documents of a database.
- * This can be used to create, update, read documents from any database.
- * This includes fetching user documents and changing the password of an existing user.
- * For more information see {@link https://docs.couchdb.org/en/stable/intro/security.html#security}
+ * This can be used to create, update, read documents from any database
+ * except CouchDB's system databases (e.g. `_users`).
  */
 @UseGuards(CombinedAuthGuard)
 @Controller('/:db/:docId')
