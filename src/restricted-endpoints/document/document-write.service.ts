@@ -52,6 +52,9 @@ export class DocumentWriteService {
   ): Promise<DocSuccess> {
     assertPlainDbName(db);
     document._id = docId;
+    if (ifMatch) {
+      document._rev = ifMatch;
+    }
     if (document._deleted) {
       this.assertNoAttachmentsDocDeletion(db);
     }
@@ -101,7 +104,7 @@ export class DocumentWriteService {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
     }
     if (isAttachmentsDb(db)) {
-      this.refuseAttachmentsDocUpdate(document, ifMatch);
+      this.refuseAttachmentsDocUpdate(document);
     }
 
     const finalDoc = this.applyPermissions(
@@ -109,9 +112,8 @@ export class DocumentWriteService {
       existingDoc,
       document,
     );
-    if (ifMatch) {
-      document._rev = ifMatch;
-    }
+    // The merged doc has the current rev, which would hide a conflict from CouchDB.
+    finalDoc._rev = document._rev;
     const result = await firstValueFrom(this.couchdbService.put(db, finalDoc));
     await this.auditService.record(
       db,
@@ -203,11 +205,8 @@ export class DocumentWriteService {
    * A write without rev is what CouchDB answers with a conflict, e.g. a client's create
    * racing another one, so it gets the same answer here.
    */
-  private refuseAttachmentsDocUpdate(
-    document: DatabaseDocument,
-    ifMatch?: string,
-  ): never {
-    if (!document._rev && !ifMatch) {
+  private refuseAttachmentsDocUpdate(document: DatabaseDocument): never {
+    if (!document._rev) {
       throw new HttpException(
         { error: 'conflict', reason: 'Document update conflict.' },
         HttpStatus.CONFLICT,
