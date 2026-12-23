@@ -5,11 +5,15 @@ import { Readable, Writable } from 'stream';
 import { authGuardMockProviders } from '../../auth/auth-guard-mock.providers';
 import { CouchdbService } from '../../couchdb/couchdb.service';
 import {
+  Action,
   detectDocumentType,
   createDocumentAbility,
   PermissionService,
 } from '../../permissions/permission/permission.service';
-import { DocSuccess } from '../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
+import {
+  DatabaseDocument,
+  DocSuccess,
+} from '../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../session/user-auth.dto';
 import { DesignDocumentController } from './design-document.controller';
 
@@ -187,6 +191,39 @@ describe('DesignDocumentController', () => {
         ),
       ).rejects.toThrow(ForbiddenException);
     });
+
+    it.each<[string, Action, Partial<DatabaseDocument>, boolean]>([
+      ['refuse a deletion', 'delete', { _rev: '1-a', _deleted: true }, false],
+      ['allow an update', 'delete', { _rev: '1-a' }, true],
+      ['refuse a creation', 'create', {}, false],
+      ['allow an update', 'create', { _rev: '1-a' }, true],
+    ])(
+      'should %s for a role that may manage all but not %s',
+      async (_, deniedAction, body, allowed) => {
+        const ability = createDocumentAbility(
+          [
+            { action: 'manage', subject: 'all' },
+            { action: deniedAction, subject: 'all', inverted: true },
+          ],
+          { detectSubjectType: detectDocumentType },
+        );
+        mockPermissionService.getAbilityFor = jest.fn(() => ability);
+
+        const result = controller.putDesignDoc(
+          databaseName,
+          'search_index',
+          { ...body },
+          requestingUser,
+        );
+
+        if (allowed) {
+          await expect(result).resolves.toBe(SUCCESS_RESPONSE);
+        } else {
+          await expect(result).rejects.toThrow(ForbiddenException);
+          expect(mockCouchDBService.put).not.toHaveBeenCalled();
+        }
+      },
+    );
   });
 
   describe('queryView (unbounded, no limit given)', () => {

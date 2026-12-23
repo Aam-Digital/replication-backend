@@ -101,8 +101,7 @@ export class DesignDocumentController {
 
   /**
    * Create or update a design document in CouchDB.
-   * This needs `manage` permission for `_design`, the same rule as in
-   * {@link PermissionService.checkerFor}.
+   * The permission for this is checked by {@link PermissionService.checkerFor}.
    * @param db database name
    * @param designName design document name (without `_design/` prefix)
    * @param document the design document body
@@ -116,14 +115,20 @@ export class DesignDocumentController {
     @Body() document: DatabaseDocument,
     @User() user: UserInfo,
   ): Promise<DocSuccess> {
-    const ability = this.permissionService.getAbilityFor(user);
-    if (!ability.can('manage', '_design')) {
+    document._id = `_design/${designName}`;
+    const action = document._deleted
+      ? 'delete'
+      : document._rev
+        ? 'update'
+        : 'create';
+    if (
+      !(await this.permissionService.isAllowedTo(action, document, user, db))
+    ) {
       throw new ForbiddenException(
         'Missing permission to manage design documents',
       );
     }
 
-    document._id = `_design/${designName}`;
     return firstValueFrom(this.couchdbService.put(db, document));
   }
 
