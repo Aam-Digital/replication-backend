@@ -525,14 +525,29 @@ describe('DesignDocumentController', () => {
         .spyOn(mockCouchDBService, 'post')
         .mockImplementation((_db, _path, body: any) =>
           of({
-            rows: body.keys.map((key: string) =>
-              docs[key]
-                ? { id: key, key, doc: docs[key] }
-                : { key, error: 'not_found' },
-            ),
+            rows: body.keys.map(allDocsRow),
           } as any),
         );
     });
+
+    const allDocsRow = (key: string) =>
+      docs[key]
+        ? { id: key, key, doc: docs[key] }
+        : { key, error: 'not_found' };
+
+    const viewRow = (id: string) => ({
+      id,
+      key: id,
+      value: null,
+      doc: docs[id],
+    });
+
+    function rejectQueryWith(error: Error) {
+      jest.spyOn(mockCouchDBService, 'getStream').mockRejectedValue(error);
+      jest
+        .spyOn(mockCouchDBService, 'get')
+        .mockReturnValue(throwError(() => error));
+    }
 
     async function query(rows: unknown[], queryParams: object) {
       const response = { total_rows: rows.length, offset: 0, rows };
@@ -566,12 +581,7 @@ describe('DesignDocumentController', () => {
       ])(
         'returns only rows of readable docs for include_docs=%j (with docs: %s)',
         async (include_docs, withDocs) => {
-          const rows = ['Child:1', 'Child:2'].map((id) => ({
-            id,
-            key: id,
-            value: null,
-            doc: docs[id],
-          }));
+          const rows = ['Child:1', 'Child:2'].map(viewRow);
           const params = include_docs === undefined ? {} : { include_docs };
 
           expect(await query(rows, { ...page, ...params })).toEqual([
@@ -644,14 +654,9 @@ describe('DesignDocumentController', () => {
         ['`include_docs` is invalid for reduce', ForbiddenException],
         ['Invalid use of grouping on a map view.', BadRequestException],
       ])('answers the CouchDB error "%s"', async (reason, expected) => {
-        const error = new BadRequestException({
-          error: 'query_parse_error',
-          reason,
-        });
-        jest.spyOn(mockCouchDBService, 'getStream').mockRejectedValue(error);
-        jest
-          .spyOn(mockCouchDBService, 'get')
-          .mockReturnValue(throwError(() => error));
+        rejectQueryWith(
+          new BadRequestException({ error: 'query_parse_error', reason }),
+        );
         const { res } = createMockResponse();
 
         await expect(
