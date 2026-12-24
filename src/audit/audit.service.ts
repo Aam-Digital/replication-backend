@@ -165,12 +165,12 @@ export class DefaultAuditService extends AuditService {
             ),
           );
         }
-        records.push(this.buildRecord(db, entityId, entry, user, timestamp));
+        records.push(
+          this.buildEntityRecord(db, entityId, entry, user, timestamp),
+        );
       }
 
-      await firstValueFrom(
-        this.couchdbService.post(auditDb, '_bulk_docs', { docs: records }),
-      );
+      await this.saveRecords(auditDb, records);
     });
   }
 
@@ -228,21 +228,17 @@ export class DefaultAuditService extends AuditService {
         const entity = await firstValueFrom(this.couchdbService.get(db, docId));
         records.push(this.buildBaseline(db, docId, entity, user, timestamp));
       }
-      records.push({
-        _id: buildAuditId(docId, timestamp, newRev),
-        entityId: docId,
-        database: attachmentsDb,
-        operation: 'update',
-        rev: newRev,
-        parentRev,
-        timestamp,
-        user: auditUser(user),
-        diff,
-      });
-
-      await firstValueFrom(
-        this.couchdbService.post(auditDb, '_bulk_docs', { docs: records }),
+      records.push(
+        this.buildRecord(docId, user, timestamp, {
+          database: attachmentsDb,
+          operation: 'update',
+          rev: newRev,
+          parentRev,
+          diff,
+        }),
       );
+
+      await this.saveRecords(auditDb, records);
     });
   }
 
@@ -420,49 +416,67 @@ export class DefaultAuditService extends AuditService {
     user: UserInfo,
     timestamp: string,
   ): AuditRecordEntity {
-    const rev = existingDoc._rev;
-    return {
-      _id: buildAuditId(entityId, timestamp, rev),
-      entityId,
+    return this.buildRecord(entityId, user, timestamp, {
       database: db,
       operation: 'baseline',
-      rev,
+      rev: existingDoc._rev,
       parentRev: this.parentRevOf(existingDoc),
-      timestamp,
-      user: auditUser(user),
       // full snapshot, not a delta — there is nothing to diff against
       diff: this.clean(existingDoc),
-    };
+    });
   }
 
-  private buildRecord(
+  private buildEntityRecord(
     db: string,
     entityId: string,
     entry: AuditEntry,
     user: UserInfo,
     timestamp: string,
   ): AuditRecordEntity {
-    const rev = entry.newRev ?? entry.newDoc._rev;
-    return {
-      _id: buildAuditId(entityId, timestamp, rev),
-      entityId,
+    return this.buildRecord(entityId, user, timestamp, {
       database: db,
       operation: entry.operation,
-      rev,
+      rev: entry.newRev ?? entry.newDoc._rev,
       parentRev: this.parentRevOf(entry.newDoc),
-      timestamp,
-      user: auditUser(user),
       // winning-rev -> written-rev delta (see caveat in the plan)
       diff: this.diffPatcher.diff(
         this.clean(entry.existingDoc),
         this.clean(entry.newDoc),
       ),
+    });
+  }
+
+  /** Complete the details of a change to the format all audit records share. */
+  private buildRecord(
+    entityId: string,
+    user: UserInfo,
+    timestamp: string,
+    change: Pick<
+      AuditRecordEntity,
+      'database' | 'operation' | 'rev' | 'parentRev' | 'diff'
+    >,
+  ): AuditRecordEntity {
+    return {
+      _id: buildAuditId(entityId, timestamp, change.rev),
+      entityId,
+      timestamp,
+      user: auditUser(user),
+      ...change,
     };
   }
 
+  private async saveRecords(
+    auditDb: string,
+    records: AuditRecordEntity[],
+  ): Promise<void> {
+    await firstValueFrom(
+      this.couchdbService.post(auditDb, '_bulk_docs', { docs: records }),
+    );
+  }
+
   /**
-   * Read the written rev's parent from the submitted doc's `_revisions`
-   * ancestry (PouchDB pushes leaf revs with their ancestry).
+   * Read the parent of a doc's revision from its `_revisions` ancestry, which
+   * PouchDB pushes with leaf revs and CouchDB returns for `revs=true`.
    */
   private parentRevOf(doc: DatabaseDocument): string | undefined {
     const revisions = doc?._revisions;
