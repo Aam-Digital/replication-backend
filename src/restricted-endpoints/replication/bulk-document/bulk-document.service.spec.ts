@@ -443,40 +443,6 @@ describe('BulkDocumentService', () => {
       expect(mockCouchDBService.post).not.toHaveBeenCalled();
     });
 
-    it.each<[string, unknown, string]>([
-      ['an empty body', '', 'string, 0 characters'],
-      ['null', null, 'null'],
-      ['an array', [1, 2, 3], 'array'],
-      ['an object without rows', {}, 'object'],
-      ['rows that are not an array', { rows: 'x' }, 'object'],
-      [
-        'an error (without exposing its reason)',
-        { error: 'timeout', reason: 'secret' },
-        'object, error: timeout',
-      ],
-    ])(
-      'fails without writing if the lookup of existing docs returns %s',
-      async (_case, answer, summary) => {
-        jest
-          .spyOn(mockRulesService, 'getRulesForUser')
-          .mockReturnValue([{ action: 'manage', subject: 'all' }]);
-        jest.spyOn(mockCouchDBService, 'post').mockReturnValue(of(answer));
-
-        await expect(
-          service.handleBulkDocs(
-            { new_edits: true, docs: [childDoc] },
-            normalUser,
-            'app',
-          ),
-        ).rejects.toMatchObject({
-          status: 502,
-          message: 'Lookup of existing docs returned no list of rows',
-          cause: { message: `CouchDB sent ${summary}` },
-        });
-        expect(bulkDocsCalls()).toHaveLength(0);
-      },
-    );
-
     it('returns a result for every submitted doc in its original position', async () => {
       jest
         .spyOn(mockRulesService, 'getRulesForUser')
