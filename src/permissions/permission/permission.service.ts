@@ -6,7 +6,7 @@ import {
   createMongoAbility,
 } from '@casl/ability';
 import { $and, $nor, $not, $or, and, nor, not, or } from '@ucast/mongo2js';
-import { Injectable, Logger } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
 import {
   assertPlainDbName,
@@ -85,6 +85,28 @@ function withEvaluableConditions(rule: DocumentRule): DocumentRule[] {
   }
 }
 
+function asArray<T>(value: T | T[] | undefined): T[] {
+  return value === undefined ? [] : ([value].flat() as T[]);
+}
+
+/**
+ * The kind of an unusable answer and CouchDB's `error` code, but no other content
+ * (e.g. `reason`, ids or keys), as that can hold personal data of records.
+ */
+function describeUnusableBody(body: unknown): string {
+  if (body === null) {
+    return 'null';
+  }
+  if (typeof body === 'string') {
+    return `string, ${body.length} characters`;
+  }
+  const error = (body as { error?: unknown } | undefined)?.error;
+  if (typeof error === 'string') {
+    return `object, error: ${error}`;
+  }
+  return Array.isArray(body) ? 'array' : typeof body;
+}
+
 /** Whether `action` is permitted on `doc`, see {@link PermissionService.checkerFor}. */
 export type PermissionCheck = (
   action: Action,
@@ -96,6 +118,15 @@ export function detectDocumentType(subject: DatabaseDocument): string {
     throw new Error('Cannot detect document type: missing _id');
   }
   return subject._id.split(':')[0];
+}
+
+function isDesignDocWrite(action: Action, doc: DatabaseDocument): boolean {
+  return action !== 'read' && !!doc._id?.startsWith('_design/');
+}
+
+/** Checks `action` as well, because CASL ignores inverted rules of single actions for `manage`. */
+function canWriteDesignDoc(ability: DocumentAbility, action: Action): boolean {
+  return ability.can('manage', '_design') && ability.can(action, '_design');
 }
 
 /**
@@ -188,6 +219,32 @@ export class PermissionService {
   }
 
   /**
+   * Whether the user may read every doc of `db`, whatever its type and content,
+   * so that a response needs no check per doc.
+   *
+   * Never the case for an attachments db, where a doc without an entity is
+   * denied to everyone.
+   */
+  canReadAll(user: UserInfo, db: string): boolean {
+    assertPlainDbName(db);
+    if (isAttachmentsDb(db)) {
+      return false;
+    }
+    const readRules = this.getAbilityFor(user).rules.filter((rule) =>
+      asArray(rule.action).some((a) => a === 'read' || a === 'manage'),
+    );
+    return (
+      !readRules.some((rule) => rule.inverted) &&
+      readRules.some(
+        (rule) =>
+          !rule.conditions &&
+          !rule.fields &&
+          asArray(rule.subject).includes('all'),
+      )
+    );
+  }
+
+  /**
    * The permission check for the given docs of `db`, which every endpoint uses.
    *
    * A doc of an attachments db only holds the files of its entity, so the rules are
@@ -195,6 +252,11 @@ export class PermissionService {
    * entity does not exist is denied. Any write to it is allowed with either `create`
    * or `update` permission for the entity, as it changes a field of the entity;
    * `read` is more sensitive and checked strictly.
+   *
+   * In every db, any write to a design doc needs `manage` permission for `_design`.
+   * Conditions of the rules are not evaluated for this.
+   * Only `POST /<db>/_index` does not use this check: any logged-in user may create an
+   * index for `_find`.
    */
   async checkerFor(
     user: UserInfo,
@@ -207,8 +269,11 @@ export class PermissionService {
     }
 
     const ability = this.getAbilityFor(user);
-    const entities = await this.fetchEntities(entityDbOf(db), docs);
+    const entities = await this.fetchExistingDocs(entityDbOf(db), docs);
     return (action, doc) => {
+      if (isDesignDocWrite(action, doc)) {
+        return canWriteDesignDoc(ability, action);
+      }
       const entity = entities.get(doc._id!);
       if (!entity) {
         return false;
@@ -231,7 +296,10 @@ export class PermissionService {
       return undefined;
     }
     const ability = this.getAbilityFor(user);
-    return (action, doc) => ability.can(action, doc);
+    return (action, doc) =>
+      isDesignDocWrite(action, doc)
+        ? canWriteDesignDoc(ability, action)
+        : ability.can(action, doc);
   }
 
   /**
@@ -257,17 +325,22 @@ export class PermissionService {
     };
   }
 
-  /** The existing (not deleted) docs of `db` with the ids of `docs`, by id. */
-  private async fetchEntities(
+  /**
+   * The existing (not deleted) docs of `db` with the ids of `docs`, by id.
+   *
+   * @throws BadGatewayException if CouchDB's answer has no list of rows, as it
+   *   does not tell which docs exist
+   */
+  async fetchExistingDocs(
     db: string,
     docs: DatabaseDocument[],
   ): Promise<Map<string, DatabaseDocument>> {
     const keys = [
-      ...new Set(docs.map((doc) => doc._id).filter((id) => id !== undefined)),
+      ...new Set(docs.map((doc) => doc._id).filter((id): id is string => !!id)),
     ];
-    const entities = new Map<string, DatabaseDocument>();
+    const existingDocs = new Map<string, DatabaseDocument>();
     if (keys.length === 0) {
-      return entities;
+      return existingDocs;
     }
     const response = await firstValueFrom(
       this.couchdbService.post<AllDocsResponse>(
@@ -277,11 +350,23 @@ export class PermissionService {
         { include_docs: true },
       ),
     );
+    if (!Array.isArray(response?.rows)) {
+      const error = new BadGatewayException(
+        {
+          error: 'bad_gateway',
+          reason: 'unusable response from the database',
+        },
+        { cause: new Error(`CouchDB sent ${describeUnusableBody(response)}`) },
+      );
+      // not part of the response, only used to group the error in Sentry
+      error.message = 'Lookup of existing docs returned no list of rows';
+      throw error;
+    }
     for (const row of response.rows) {
       if (row.doc) {
-        entities.set(row.id, row.doc);
+        existingDocs.set(row.id, row.doc);
       }
     }
-    return entities;
+    return existingDocs;
   }
 }

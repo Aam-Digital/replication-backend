@@ -235,13 +235,17 @@ describe('Session & document endpoints (e2e)', () => {
   });
 
   describe('DELETE /:db/:docId', () => {
-    it('rejects deletion without delete permission', () => {
-      // user_app may read/update Note:1 but has no delete rule
-      return request(ctx.app.getHttpServer())
-        .delete('/app/Note:1')
-        .set(...basicAuth('user', 'user-pw'))
-        .expect(401);
-    });
+    it.each(['delete', 'put'] as const)(
+      'rejects deletion (%s) without delete permission',
+      async (method) => {
+        // user_app may read/update Note:1 but has no delete rule
+        await request(ctx.app.getHttpServer())
+          [method]('/app/Note:1')
+          .set(...basicAuth('user', 'user-pw'))
+          .send({ _deleted: true })
+          .expect(401);
+      },
+    );
 
     it('allows admin to delete', async () => {
       ctx.couch.putDoc('app', { _id: 'School:to-delete' });
