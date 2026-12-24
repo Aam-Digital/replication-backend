@@ -1,3 +1,4 @@
+import { buffer } from 'stream/consumers';
 import { pick } from 'lodash';
 import express from 'express';
 import { Server } from 'http';
@@ -645,7 +646,9 @@ export class MockCouchDb {
       res.send(attachment);
     });
 
-    this.app.put('/:db/:docId/:property', (req, res) => {
+    this.app.put('/:db/:docId/:property', async (req, res) => {
+      // like CouchDB, only store completely received files
+      await buffer(req);
       const docs = this.getDb(req.params.db);
       const stored = this.putDoc(req.params.db, {
         ...(docs.get(req.params.docId) ?? {}),
