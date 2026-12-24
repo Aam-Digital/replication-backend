@@ -120,6 +120,15 @@ export function detectDocumentType(subject: DatabaseDocument): string {
   return subject._id.split(':')[0];
 }
 
+function isDesignDocWrite(action: Action, doc: DatabaseDocument): boolean {
+  return action !== 'read' && !!doc._id?.startsWith('_design/');
+}
+
+/** Checks `action` as well, because CASL ignores inverted rules of single actions for `manage`. */
+function canWriteDesignDoc(ability: DocumentAbility, action: Action): boolean {
+  return ability.can('manage', '_design') && ability.can(action, '_design');
+}
+
 /**
  * Service that creates ability objects which can be used to check permissions.
  *
@@ -243,6 +252,11 @@ export class PermissionService {
    * entity does not exist is denied. Any write to it is allowed with either `create`
    * or `update` permission for the entity, as it changes a field of the entity;
    * `read` is more sensitive and checked strictly.
+   *
+   * In every db, any write to a design doc needs `manage` permission for `_design`.
+   * Conditions of the rules are not evaluated for this.
+   * Only `POST /<db>/_index` does not use this check: any logged-in user may create an
+   * index for `_find`.
    */
   async checkerFor(
     user: UserInfo,
@@ -257,6 +271,9 @@ export class PermissionService {
     const ability = this.getAbilityFor(user);
     const entities = await this.fetchExistingDocs(entityDbOf(db), docs);
     return (action, doc) => {
+      if (isDesignDocWrite(action, doc)) {
+        return canWriteDesignDoc(ability, action);
+      }
       const entity = entities.get(doc._id!);
       if (!entity) {
         return false;
@@ -279,7 +296,10 @@ export class PermissionService {
       return undefined;
     }
     const ability = this.getAbilityFor(user);
-    return (action, doc) => ability.can(action, doc);
+    return (action, doc) =>
+      isDesignDocWrite(action, doc)
+        ? canWriteDesignDoc(ability, action)
+        : ability.can(action, doc);
   }
 
   /**
