@@ -45,7 +45,7 @@ async function bootstrap() {
     swaggerOptions: { persistAuthorization: true },
   });
 
-  // Required for JWT cookie auth
+  // Required for JWT cookie auth (switched off, see COOKIE_LOGIN_ENABLED)
   app.use(cookieParser());
 
   configureSentry(app);

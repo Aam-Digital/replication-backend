@@ -18,7 +18,7 @@ import { Response as ExpressResponse } from 'express';
 export class SessionController {
   /**
    * Login endpoint.
-   * Authenticates using the BodyAuthGuard.
+   * Checks the credentials (using the BodyAuthGuard) and returns the user, without starting a session.
    */
   @ApiBody({ type: UserCredentials })
   @UseGuards(BodyAuthGuard)
@@ -40,7 +40,7 @@ export class SessionController {
 
   /**
    * Retrieve information about currently logged-in user.
-   * This supports cookie and basic auth.
+   * This supports basic and bearer auth.
    */
   @UseGuards(CombinedAuthGuard)
   @Get()
