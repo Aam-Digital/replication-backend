@@ -9,7 +9,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AxiosResponse, Method } from 'axios';
-import { catchError, defer, map, Observable, of } from 'rxjs';
+import { Agent as HttpAgent, IncomingMessage } from 'http';
+import { Agent as HttpsAgent } from 'https';
+import { pick } from 'lodash';
+import { catchError, defer, finalize, map, Observable, of } from 'rxjs';
 import { Readable } from 'stream';
 import {
   DatabaseDocument,
@@ -118,6 +121,14 @@ function invalidPathPart(error: string): BadRequestException {
   });
 }
 
+/** headers of an upload that describe its body or the revision to replace */
+const UPLOAD_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'if-match',
+];
+
 /** lowest HTTP status that does not indicate success */
 const FIRST_NON_SUCCESS_STATUS = 300;
 
@@ -138,6 +149,15 @@ export class CouchdbService {
   /** upper bounds for buffering the body of a failed stream request */
   private static readonly MAX_ERROR_BODY_BYTES = 64 * 1024;
   private static readonly ERROR_BODY_TIMEOUT_MS = 5_000;
+
+  /**
+   * Uploads can take minutes on a slow connection of the client, so they do not
+   * use the limited connections shared by all other requests.
+   */
+  private readonly uploadAgents = {
+    httpAgent: new HttpAgent(),
+    httpsAgent: new HttpsAgent(),
+  };
 
   /**
    * The URL to the CouchDB instance
@@ -389,6 +409,58 @@ export class CouchdbService {
         document,
       ),
     ).pipe(map((response) => response.data));
+  }
+
+  /**
+   * Stream the body of a client's request to CouchDB, e.g. an attachment.
+   *
+   * Receiving the body has no time limit. Once it was received completely, the
+   * request to CouchDB continues even if the client disconnects, until CouchDB
+   * answers or the timeout of the HTTP client runs out.
+   */
+  putStream(
+    dbName: string,
+    documentID: CouchdbPath,
+    upload: IncomingMessage,
+    params?: Record<string, unknown>,
+  ): Observable<DocSuccess> {
+    return defer(() => {
+      const url = this.buildDocUrl(dbName, documentID);
+      const abortController = new AbortController();
+      let timer: NodeJS.Timeout | undefined;
+      const startTimer = () => {
+        timer = setTimeout(
+          () => abortController.abort(),
+          this.httpService.axiosRef.defaults.timeout,
+        );
+      };
+      if (upload.readableEnded) {
+        // already read, e.g. by a body parser, so there is no further `end` event
+        startTimer();
+      } else {
+        upload.once('end', startTimer);
+      }
+
+      return this.httpService
+        .put<DocSuccess>(url, upload, {
+          params,
+          headers: {
+            'content-type': 'application/octet-stream',
+            ...pick(upload.headers, UPLOAD_HEADERS),
+          },
+          ...this.uploadAgents,
+          timeout: 0,
+          signal: abortController.signal,
+          // following redirects would hold the whole body in memory
+          maxRedirects: 0,
+        })
+        .pipe(
+          finalize(() => {
+            upload.off('end', startTimer);
+            clearTimeout(timer);
+          }),
+        );
+    }).pipe(map((response) => response.data));
   }
 
   post<T>(

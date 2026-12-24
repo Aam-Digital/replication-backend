@@ -3,6 +3,8 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Put,
   Query,
@@ -16,6 +18,7 @@ import { ApiQuery } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import { firstValueFrom } from 'rxjs';
+import { AuditService } from '../../../audit/audit.service';
 import { CombinedAuthGuard } from '../../../auth/guards/combined-auth/combined-auth.guard';
 import { User } from '../../../auth/user.decorator';
 import {
@@ -28,6 +31,7 @@ import {
   PermissionService,
 } from '../../../permissions/permission/permission.service';
 import { QueryParams } from '../../replication/bulk-document/couchdb-dtos/document.dto';
+import { DocSuccess } from '../../replication/bulk-document/couchdb-dtos/bulk-docs.dto';
 import { UserInfo } from '../../session/user-auth.dto';
 
 /**
@@ -50,6 +54,7 @@ export class AttachmentController {
     private couchDB: CouchdbService,
     private permissions: PermissionService,
     private configService: ConfigService,
+    private readonly auditService: AuditService,
   ) {
     this.databaseUrl = this.configService.get<string>(
       CouchdbService.DATABASE_URL_ENV,
@@ -89,10 +94,10 @@ export class AttachmentController {
    * @param params needs to include the rev of the attachment document
    * @param user which makes the request
    * @param request which holds the binary file data
-   * @param response
    */
   @ApiQuery({})
   @Put()
+  @HttpCode(HttpStatus.CREATED)
   async createAttachment(
     @Param('db') db: string,
     @Param('docId') docId: string,
@@ -100,10 +105,34 @@ export class AttachmentController {
     @Query() params: Record<string, string>,
     @User() user: UserInfo,
     @Req() request: Request,
-    @Res() response: Response,
   ) {
     await this.ensurePermissions(user, 'update', db, docId);
-    this.forward(request, response, db, docId, property);
+    if (request.readableAborted) {
+      return;
+    }
+
+    // Not proxied like a download: the proxy drops the response of CouchDB if
+    // the client disconnects, although the file may have been stored.
+    let result: DocSuccess;
+    try {
+      result = await firstValueFrom(
+        this.couchDB.putStream(db, [docId, property], request, params),
+      );
+    } catch (err) {
+      if (request.readableAborted) {
+        // the client disconnected during the upload, so nothing was stored
+        return;
+      }
+      throw err;
+    }
+    await this.auditService.recordFileChange(
+      db,
+      docId,
+      property,
+      result.rev,
+      user,
+    );
+    return result;
   }
 
   /**
@@ -145,7 +174,17 @@ export class AttachmentController {
     @User() user: UserInfo,
   ) {
     await this.ensurePermissions(user, 'delete', db, docId);
-    return this.couchDB.delete(db, [docId, property], params);
+    const result = await firstValueFrom(
+      this.couchDB.delete(db, [docId, property], params),
+    );
+    await this.auditService.recordFileChange(
+      db,
+      docId,
+      property,
+      result.rev,
+      user,
+    );
+    return result;
   }
 
   /**

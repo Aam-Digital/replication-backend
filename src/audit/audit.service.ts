@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { firstValueFrom } from 'rxjs';
-import { omit } from 'lodash';
+import { omit, pick } from 'lodash';
 import * as jsondiffpatch from 'jsondiffpatch';
+import {
+  entityDbOf,
+  isAttachmentsDb,
+} from '../couchdb/attachment-cleanup.service';
 import { CouchdbService } from '../couchdb/couchdb.service';
 import { UserInfo } from '../restricted-endpoints/session/user-auth.dto';
 import {
@@ -34,6 +38,9 @@ const IGNORED_DIFF_FIELDS = [
   '_attachments',
 ];
 
+/** The parts of a CouchDB attachment stub that describe the file. */
+const AUDITED_FILE_DETAILS = ['content_type', 'length', 'digest'];
+
 /**
  * Contract for recording entity writes to the audit log.
  *
@@ -56,6 +63,15 @@ export abstract class AuditService {
     written: BulkDocsRequest,
     existingDocs: Map<string, DatabaseDocument>,
     response: BulkDocsResponse,
+    user: UserInfo,
+  ): Promise<void>;
+
+  /** see {@link DefaultAuditService.recordFileChange} */
+  abstract recordFileChange(
+    attachmentsDb: string,
+    docId: string,
+    property: string,
+    newRev: string,
     user: UserInfo,
   ): Promise<void>;
 }
@@ -124,7 +140,7 @@ export class DefaultAuditService extends AuditService {
       return;
     }
 
-    try {
+    await this.bestEffort(db, async () => {
       const auditDb = auditDbFor(db);
       await this.ensureDb(auditDb);
 
@@ -149,15 +165,113 @@ export class DefaultAuditService extends AuditService {
             ),
           );
         }
-        records.push(this.buildRecord(db, entityId, entry, user, timestamp));
+        records.push(
+          this.buildEntityRecord(db, entityId, entry, user, timestamp),
+        );
       }
 
-      await firstValueFrom(
-        this.couchdbService.post(auditDb, '_bulk_docs', { docs: records }),
+      await this.saveRecords(auditDb, records);
+    });
+  }
+
+  /**
+   * Record the upload, replacement or removal of a single file.
+   *
+   * The record is written to the audit database of the file's entity (not of
+   * the attachments database), so that one query finds all changes of an
+   * entity. Its `database` tells it apart from a change of the entity itself.
+   * It holds the details of the file by property, never its content.
+   *
+   * @param attachmentsDb the database the file is stored in (`<db>-attachments`)
+   * @param docId id of the entity and of its attachments document
+   * @param property of the entity the file belongs to
+   * @param newRev revision of the attachments document written by the change
+   * @param user the authenticated user (server-trusted "who")
+   */
+  async recordFileChange(
+    attachmentsDb: string,
+    docId: string,
+    property: string,
+    newRev: string,
+    user: UserInfo,
+  ): Promise<void> {
+    if (!isAttachmentsDb(attachmentsDb)) {
+      return;
+    }
+
+    await this.bestEffort(attachmentsDb, async () => {
+      // compare exactly the written revision and its parent: other files of
+      // the same document may have been changed in the meantime
+      const newDoc = await this.getRevision(attachmentsDb, docId, newRev);
+      const parentRev = this.parentRevOf(newDoc);
+      const oldDoc = parentRev
+        ? await this.getRevision(attachmentsDb, docId, parentRev)
+        : undefined;
+      const diff = this.diffPatcher.diff(
+        this.fileDetails(oldDoc, property),
+        this.fileDetails(newDoc, property),
       );
+      if (!diff) {
+        // the same file was uploaded again
+        return;
+      }
+
+      const db = entityDbOf(attachmentsDb);
+      const auditDb = auditDbFor(db);
+      await this.ensureDb(auditDb);
+
+      const timestamp = new Date().toISOString();
+      const records: AuditRecordEntity[] = [];
+      if (await this.isFirstAuditFor(auditDb, docId)) {
+        // the baseline has to exist before any other record: later changes of
+        // the entity only add one if there is no audit record yet
+        const entity = await firstValueFrom(this.couchdbService.get(db, docId));
+        records.push(this.buildBaseline(db, docId, entity, user, timestamp));
+      }
+      records.push(
+        this.buildRecord(docId, user, timestamp, {
+          database: attachmentsDb,
+          operation: 'update',
+          rev: newRev,
+          parentRev,
+          diff,
+        }),
+      );
+
+      await this.saveRecords(auditDb, records);
+    });
+  }
+
+  private getRevision(
+    db: string,
+    docId: string,
+    rev: string,
+  ): Promise<DatabaseDocument> {
+    return firstValueFrom(
+      this.couchdbService.get(db, docId, { rev, revs: true }),
+    );
+  }
+
+  /** the details of one file by its property, empty if there is no such file */
+  private fileDetails(
+    doc: DatabaseDocument | undefined,
+    property: string,
+  ): Record<string, unknown> {
+    const files = doc?._attachments as Record<string, object> | undefined;
+    const stub = files?.[property];
+    return stub ? { [property]: pick(stub, AUDITED_FILE_DETAILS) } : {};
+  }
+
+  /** Run an audit write, logging a failure without failing the original write. */
+  private async bestEffort(
+    db: string,
+    write: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await write();
     } catch (err) {
-      // best-effort: log but never fail the original write. Normalization must
-      // itself never throw (JSON.stringify can throw on circular throwables).
+      // Normalization must itself never throw (JSON.stringify can throw on
+      // circular throwables).
       const reason = this.errorReason(err);
       this.logger.error('Failed to write audit records', {
         db,
@@ -302,49 +416,67 @@ export class DefaultAuditService extends AuditService {
     user: UserInfo,
     timestamp: string,
   ): AuditRecordEntity {
-    const rev = existingDoc._rev;
-    return {
-      _id: buildAuditId(entityId, timestamp, rev),
-      entityId,
+    return this.buildRecord(entityId, user, timestamp, {
       database: db,
       operation: 'baseline',
-      rev,
+      rev: existingDoc._rev,
       parentRev: this.parentRevOf(existingDoc),
-      timestamp,
-      user: auditUser(user),
       // full snapshot, not a delta — there is nothing to diff against
       diff: this.clean(existingDoc),
-    };
+    });
   }
 
-  private buildRecord(
+  private buildEntityRecord(
     db: string,
     entityId: string,
     entry: AuditEntry,
     user: UserInfo,
     timestamp: string,
   ): AuditRecordEntity {
-    const rev = entry.newRev ?? entry.newDoc._rev;
-    return {
-      _id: buildAuditId(entityId, timestamp, rev),
-      entityId,
+    return this.buildRecord(entityId, user, timestamp, {
       database: db,
       operation: entry.operation,
-      rev,
+      rev: entry.newRev ?? entry.newDoc._rev,
       parentRev: this.parentRevOf(entry.newDoc),
-      timestamp,
-      user: auditUser(user),
       // winning-rev -> written-rev delta (see caveat in the plan)
       diff: this.diffPatcher.diff(
         this.clean(entry.existingDoc),
         this.clean(entry.newDoc),
       ),
+    });
+  }
+
+  /** Complete the details of a change to the format all audit records share. */
+  private buildRecord(
+    entityId: string,
+    user: UserInfo,
+    timestamp: string,
+    change: Pick<
+      AuditRecordEntity,
+      'database' | 'operation' | 'rev' | 'parentRev' | 'diff'
+    >,
+  ): AuditRecordEntity {
+    return {
+      _id: buildAuditId(entityId, timestamp, change.rev),
+      entityId,
+      timestamp,
+      user: auditUser(user),
+      ...change,
     };
   }
 
+  private async saveRecords(
+    auditDb: string,
+    records: AuditRecordEntity[],
+  ): Promise<void> {
+    await firstValueFrom(
+      this.couchdbService.post(auditDb, '_bulk_docs', { docs: records }),
+    );
+  }
+
   /**
-   * Read the written rev's parent from the submitted doc's `_revisions`
-   * ancestry (PouchDB pushes leaf revs with their ancestry).
+   * Read the parent of a doc's revision from its `_revisions` ancestry, which
+   * PouchDB pushes with leaf revs and CouchDB returns for `revs=true`.
    */
   private parentRevOf(doc: DatabaseDocument): string | undefined {
     const revisions = doc?._revisions;

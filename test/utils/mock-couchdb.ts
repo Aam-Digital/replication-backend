@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+import { buffer } from 'stream/consumers';
 import { pick } from 'lodash';
 import express from 'express';
 import { Server } from 'http';
@@ -24,6 +26,11 @@ export class MockCouchDb {
   readonly users = new Map<string, { password: string; roles: string[] }>();
   /** db name -> docId -> document */
   readonly dbs = new Map<string, Map<string, Record<string, unknown>>>();
+  /** `<db>/<docId>` -> _rev -> document, to read a specific revision */
+  private readonly revisions = new Map<
+    string,
+    Map<string, Record<string, unknown>>
+  >();
   /** db name -> _security doc; unset reads back as {}, matching real CouchDB */
   private readonly security = new Map<
     string,
@@ -88,6 +95,12 @@ export class MockCouchDb {
    * aborted connection.
    */
   truncateNextChanges = false;
+
+  /** When set, the next attachment upload is answered with a conflict. */
+  rejectNextUpload = false;
+
+  /** When set, attachment uploads are answered after this many milliseconds. */
+  uploadDelay = 0;
 
   /** timers of pending connection aborts, cleared by {@link stop} */
   private readonly pendingDestroys: NodeJS.Timeout[] = [];
@@ -196,6 +209,11 @@ export class MockCouchDb {
       stored._deleted = true;
     }
     docs.set(id, stored);
+    const revisionsKey = `${db}/${id}`;
+    if (!this.revisions.has(revisionsKey)) {
+      this.revisions.set(revisionsKey, new Map());
+    }
+    this.revisions.get(revisionsKey)!.set(stored._rev as string, stored);
     if (!id.startsWith('_local/')) {
       this.recordChange(db, id);
     }
@@ -645,13 +663,32 @@ export class MockCouchDb {
       res.send(attachment);
     });
 
-    this.app.put('/:db/:docId/:property', (req, res) => {
-      const docs = this.getDb(req.params.db);
+    this.app.put('/:db/:docId/:property', async (req, res) => {
+      // like CouchDB, only store completely received files
+      const file = await buffer(req);
+      if (this.rejectNextUpload) {
+        this.rejectNextUpload = false;
+        return res.status(409).json({
+          error: 'conflict',
+          reason: 'Document update conflict.',
+        });
+      }
+      const existing = this.getDb(req.params.db).get(req.params.docId);
       const stored = this.putDoc(req.params.db, {
-        ...(docs.get(req.params.docId) ?? {}),
+        ...existing,
         _id: req.params.docId,
         [`attachment:${req.params.property}`]: 'uploaded',
+        _attachments: {
+          ...(existing?._attachments as object | undefined),
+          [req.params.property]: {
+            content_type: req.headers['content-type'],
+            digest: `md5-${createHash('md5').update(file).digest('base64')}`,
+            length: file.length,
+            stub: true,
+          },
+        },
       });
+      await new Promise((resolve) => setTimeout(resolve, this.uploadDelay));
       res.status(201).json({ ok: true, id: stored._id, rev: stored._rev });
     });
 
@@ -677,11 +714,19 @@ export class MockCouchDb {
     });
 
     this.app.get('/:db/:docId', (req, res) => {
-      const doc = this.getDb(req.params.db).get(req.params.docId);
+      const { db, docId } = req.params;
+      const doc = req.query.rev
+        ? this.revisions.get(`${db}/${docId}`)?.get(String(req.query.rev))
+        : this.getDb(db).get(docId);
       if (!doc || doc._deleted) {
         return res.status(404).json({ error: 'not_found', reason: 'missing' });
       }
-      res.json(doc);
+      if (req.query.revs !== 'true') {
+        return res.json(doc);
+      }
+      const start = parseInt(doc._rev as string, 10);
+      const ids = Array.from({ length: start }, () => 'mock');
+      res.json({ ...doc, _revisions: { start, ids } });
     });
 
     this.app.put('/:db/:docId', (req, res) => {

@@ -16,8 +16,8 @@ import { NoopAuditService } from './noop-audit.service';
  * value from a `.env` file is honoured. Consumers always inject the same
  * {@link AuditService} token and never branch on the flag.
  *
- * Global so the bulk-replication and single-document write paths can record
- * audit entries without each owning module re-importing it. Relies on the
+ * Global so the bulk-replication, single-document and attachment write paths can
+ * record audit entries without each owning module re-importing it. Relies on the
  * (also global) CouchdbModule for database access.
  *
  * Audit records are protected by the permission engine, not a dedicated guard:

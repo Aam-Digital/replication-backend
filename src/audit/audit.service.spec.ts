@@ -289,3 +289,111 @@ it('does not throw when the audit write fails (best-effort)', async () => {
     ),
   ).resolves.toBeUndefined();
 });
+
+describe('recordFileChange', () => {
+  const oldFile = { content_type: 'text/plain', length: 14, digest: 'md5-old' };
+  const newFile = { content_type: 'text/plain', length: 26, digest: 'md5-new' };
+
+  /** an attachments doc whose `consent` file changed from revision 1 to 2 */
+  function setup(before: any, after: any, auditRows: any[] = [{ id: 'x' }]) {
+    const { service, couchdb } = makeService();
+    const stubs = (consent: any) => ({
+      // another file, not touched by the change
+      photo: { ...oldFile, revpos: 1, stub: true },
+      ...(consent && { consent: { ...consent, revpos: 1, stub: true } }),
+    });
+    couchdb.get.mockImplementation((db: string, id: string, params: any) => {
+      if (id === '_all_docs') return of({ rows: auditRows });
+      if (db === 'app') return of({ _id: id, _rev: '5-e', name: 'A' });
+      return of(
+        params.rev === '2-b'
+          ? {
+              _id: id,
+              _revisions: { start: 2, ids: ['b', 'a'] },
+              _attachments: stubs(after),
+            }
+          : { _id: id, _attachments: stubs(before) },
+      );
+    });
+    const record = () =>
+      service.recordFileChange(
+        'app-attachments',
+        'Child:1',
+        'consent',
+        '2-b',
+        user,
+      );
+    return { couchdb, record };
+  }
+
+  it('records a replaced file next to the changes of its entity', async () => {
+    const { couchdb, record } = setup(oldFile, newFile);
+
+    await record();
+
+    expect(couchdb.post).toHaveBeenCalledWith(
+      'app-audit',
+      '_bulk_docs',
+      expect.anything(),
+    );
+    const records = postedRecords(couchdb);
+    expect(records).toEqual([
+      expect.objectContaining({
+        _id: `AuditRecord:Child:1:${records[0].timestamp}:2-b`,
+        entityId: 'Child:1',
+        database: 'app-attachments',
+        operation: 'update',
+        rev: '2-b',
+        parentRev: '1-a',
+        user: { id: 'keycloak-id', name: 'User:1', roles: ['admin'] },
+        diff: {
+          consent: { length: [14, 26], digest: ['md5-old', 'md5-new'] },
+        },
+      }),
+    ]);
+  });
+
+  it('records the details of an added and of a removed file', async () => {
+    const added = setup(undefined, newFile);
+    await added.record();
+    expect(postedRecords(added.couchdb)[0].diff).toEqual({
+      consent: [newFile],
+    });
+
+    const removed = setup(oldFile, undefined);
+    await removed.record();
+    expect(postedRecords(removed.couchdb)[0]).toMatchObject({
+      operation: 'update',
+      diff: { consent: [oldFile, 0, 0] },
+    });
+  });
+
+  it('records nothing if the same file was uploaded again', async () => {
+    const { couchdb, record } = setup(oldFile, oldFile);
+    await record();
+    expect(couchdb.post).not.toHaveBeenCalled();
+  });
+
+  it('adds the baseline of the entity if it has no audit record yet', async () => {
+    const { couchdb, record } = setup(oldFile, newFile, []);
+
+    await record();
+
+    const [baseline, change] = postedRecords(couchdb);
+    expect(baseline).toMatchObject({
+      database: 'app',
+      operation: 'baseline',
+      rev: '5-e',
+      diff: { _id: 'Child:1', name: 'A' },
+    });
+    expect(change.database).toBe('app-attachments');
+  });
+
+  it('does not throw if the audit record cannot be written', async () => {
+    const { couchdb, record } = setup(oldFile, newFile);
+    couchdb.post.mockImplementation(() => {
+      throw new Error('no connection');
+    });
+    await expect(record()).resolves.toBeUndefined();
+  });
+});

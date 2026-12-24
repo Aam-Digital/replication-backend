@@ -7,11 +7,13 @@ import { authGuardMockProviders } from '../../../auth/auth-guard-mock.providers'
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { UserInfo } from '../../session/user-auth.dto';
 import { ConfigService } from '@nestjs/config';
+import { AuditService } from '../../../audit/audit.service';
 
 describe('AttachmentController', () => {
   let controller: AttachmentController;
   let mockCouchDB: CouchdbService;
   let mockPermissions: PermissionService;
+  let mockAudit: { recordFileChange: jest.Mock };
 
   let user: UserInfo;
 
@@ -20,8 +22,10 @@ describe('AttachmentController', () => {
 
     mockCouchDB = {
       get: () => of(undefined),
-      delete: () => of(undefined),
+      delete: () => of({ ok: true, id: 'docId', rev: '2-rev' }),
+      putStream: () => of({ ok: true, id: 'docId', rev: '2-rev' }),
     } as any;
+    mockAudit = { recordFileChange: jest.fn() };
     mockPermissions = {
       isAllowedTo: jest.fn(),
     } as any;
@@ -32,6 +36,7 @@ describe('AttachmentController', () => {
         { provide: CouchdbService, useValue: mockCouchDB },
         { provide: PermissionService, useValue: mockPermissions },
         { provide: ConfigService, useValue: { get: () => 'test' } },
+        { provide: AuditService, useValue: mockAudit },
       ],
     }).compile();
 
@@ -53,7 +58,6 @@ describe('AttachmentController', () => {
         { rev: '1' },
         undefined as any,
         undefined as any,
-        undefined as any,
       ),
     ).rejects.toThrow(UnauthorizedException);
   });
@@ -69,32 +73,38 @@ describe('AttachmentController', () => {
         { rev: '1' },
         user,
         undefined as any,
-        undefined as any,
       ),
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('should upload document if user is permitted', async () => {
+  it('should upload the file and record it if user is permitted', async () => {
     jest.spyOn(mockPermissions, 'isAllowedTo').mockResolvedValue(true);
-    (controller.proxy as any) = () => undefined;
-    jest.spyOn(controller, 'proxy');
+    jest.spyOn(mockCouchDB, 'putStream');
+    const request = {} as any;
 
-    // CouchDB would decode a raw `+` to a space, i.e. another document
-    const request = { url: '/db/Child+1/photo.jpg?rev=1' } as any;
-
-    await controller.createAttachment(
+    const result = await controller.createAttachment(
       'db',
-      'Child+1',
-      'photo.jpg',
-      { rev: '1' },
+      'docId',
+      'prop',
+      { rev: '1-rev' },
       user,
       request,
-      undefined as any,
     );
 
-    expect(controller.proxy).toHaveBeenCalled();
-    expect(request.url).toBe('/db/Child%2B1/photo.jpg?rev=1');
-    controller.proxy = undefined as any;
+    expect(result).toEqual({ ok: true, id: 'docId', rev: '2-rev' });
+    expect(mockCouchDB.putStream).toHaveBeenCalledWith(
+      'db',
+      ['docId', 'prop'],
+      request,
+      { rev: '1-rev' },
+    );
+    expect(mockAudit.recordFileChange).toHaveBeenCalledWith(
+      'db',
+      'docId',
+      'prop',
+      '2-rev',
+      user,
+    );
   });
 
   it('should throw ForbiddenException if user is not permitted to view attachment', () => {
@@ -117,16 +127,20 @@ describe('AttachmentController', () => {
     (controller.proxy as any) = () => undefined;
     jest.spyOn(controller, 'proxy');
 
+    // CouchDB would decode a raw `+` to a space, i.e. another document
+    const request = { url: '/db/Child+1/photo.jpg' } as any;
+
     await controller.getAttachment(
       'db',
-      'docId',
-      'prop',
+      'Child+1',
+      'photo.jpg',
       user,
-      { url: '/db/docId/prop' } as any,
+      request,
       undefined as any,
     );
 
     expect(controller.proxy).toHaveBeenCalled();
+    expect(request.url).toBe('/db/Child%2B1/photo.jpg');
     controller.proxy = undefined as any;
   });
 
@@ -144,7 +158,7 @@ describe('AttachmentController', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('should call couchDB service if user is allowed to delete', async () => {
+  it('should delete the file and record it if user is allowed to delete', async () => {
     jest.spyOn(mockPermissions, 'isAllowedTo').mockResolvedValue(true);
     jest.spyOn(mockCouchDB, 'delete');
 
@@ -159,5 +173,12 @@ describe('AttachmentController', () => {
     expect(mockCouchDB.delete).toHaveBeenCalledWith('db', ['docId', 'prop'], {
       rev: '1-rev',
     });
+    expect(mockAudit.recordFileChange).toHaveBeenCalledWith(
+      'db',
+      'docId',
+      'prop',
+      '2-rev',
+      user,
+    );
   });
 });
