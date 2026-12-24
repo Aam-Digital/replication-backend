@@ -1,3 +1,4 @@
+import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { basicAuth, startTestApp, TestContext } from './utils/test-app';
 
@@ -29,17 +30,13 @@ describe('Session & document endpoints (e2e)', () => {
   afterAll(() => ctx.stop());
 
   describe('/_session', () => {
-    it('POST logs in with body credentials and sets a JWT cookie', async () => {
+    it('POST logs in with body credentials and sets no cookie', async () => {
       const res = await request(ctx.app.getHttpServer())
         .post('/_session')
         .send({ name: 'user', password: 'user-pw' })
         .expect(201);
       expect(res.body).toMatchObject({ name: 'user', roles: ['user_app'] });
-      expect(
-        (res.headers['set-cookie'] as unknown as string[])?.find((h: string) =>
-          h.includes('access_token='),
-        ),
-      ).toBeDefined();
+      expect(res.headers['set-cookie']).toBeUndefined();
     });
 
     it('POST rejects invalid credentials', () => {
@@ -72,21 +69,42 @@ describe('Session & document endpoints (e2e)', () => {
       });
     });
 
-    it('GET allows the JWT cookie from login as authentication', async () => {
-      const login = await request(ctx.app.getHttpServer())
-        .post('/_session')
-        .send({ name: 'user', password: 'user-pw' })
-        .expect(201);
-      const cookieHeader = (login.headers['set-cookie'] as unknown as string[]).find((h: string) =>
-        h.includes('access_token='),
-      );
-      const cookie = cookieHeader!.split(';')[0];
-
+    it('DELETE clears a cookie left in the browser', async () => {
       const res = await request(ctx.app.getHttpServer())
-        .get('/_session')
-        .set('Cookie', cookie)
+        .delete('/_session')
         .expect(200);
-      expect(res.body.userCtx).toMatchObject({ name: 'user' });
+      expect(res.headers['set-cookie']?.[0]).toMatch(/^access_token=;/);
+    });
+
+    describe('with a correctly signed auth cookie of an admin', () => {
+      const bearer: [string, string] = [
+        'Authorization',
+        'Bearer invalid-token',
+      ];
+
+      it.each([
+        ['nothing else', '/_session', undefined, 200, undefined],
+        ['nothing else', '/app/_local/x', undefined, 401, undefined],
+        ['valid Basic', '/_session', basicAuth('user', 'user-pw'), 200, 'user'],
+        ['wrong Basic', '/_session', basicAuth('user', 'no'), 401, undefined],
+        ['an invalid Bearer', '/_session', bearer, 401, undefined],
+      ] as const)(
+        'ignores the cookie next to %s (GET %s)',
+        async (_name, path, auth, status, user) => {
+          const token = new JwtService({
+            secret: process.env.JWT_SECRET,
+          }).sign({ sub: 'admin-id', name: 'admin', roles: ['admin_app'] });
+          const req = request(ctx.app.getHttpServer())
+            .get(path)
+            .set('Cookie', `access_token=${token}`);
+          if (auth) {
+            req.set(...auth);
+          }
+
+          const res = await req.expect(status);
+          expect(res.body.userCtx?.name).toBe(user);
+        },
+      );
     });
 
     it('GET without auth returns ok without user context', async () => {

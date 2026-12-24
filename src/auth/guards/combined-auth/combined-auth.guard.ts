@@ -7,7 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { setUser } from '@sentry/node';
 import { Request, Response } from 'express';
-import { TOKEN_KEY } from '../../cookie/cookie.service';
+import { COOKIE_LOGIN_ENABLED, TOKEN_KEY } from '../../cookie/cookie.service';
 import { ONLY_AUTHENTICATED_KEY } from '../../only-authenticated.decorator';
 import { BasicAuthGuard } from '../basic-auth/basic-auth.guard';
 import { JwtBearerGuard } from '../jwt-bearer/jwt-bearer.guard';
@@ -20,7 +20,7 @@ import { JwtCookieGuard } from '../jwt-cookie/jwt-cookie.guard';
  *
  * The modes are checked in the following order and processing stops once the first one validates successfully:
  * 1. Basic - using CouchDB
- * 2. Cookie - using the JWT_SECRET env
+ * 2. Cookie - using the JWT_SECRET env (switched off, see {@link COOKIE_LOGIN_ENABLED})
  * 3. Bearer - verified against the issuing Keycloak realm's JWKS (KEYCLOAK_ADMIN_BASE_URL / KEYCLOAK_REALM)
  *
  * A request without any credentials passes the guard as anonymous user (`undefined` user object),
@@ -109,17 +109,19 @@ export class CombinedAuthGuard implements CanActivate, NestMiddleware {
 
 /**
  * Whether the request tries to authenticate at all,
- * i.e. carries an `Authorization` header or a (non-empty) auth cookie.
+ * i.e. carries an `Authorization` header or, if enabled, a (non-empty) auth cookie.
  * An empty cookie is what the logout endpoint leaves behind.
  */
 function hasCredentials(req: Request): boolean {
-  return !!req.headers?.authorization?.trim() || !!req.cookies?.[TOKEN_KEY];
+  return (
+    !!req.headers?.authorization?.trim() ||
+    (COOKIE_LOGIN_ENABLED && !!req.cookies?.[TOKEN_KEY])
+  );
 }
 
 /**
- * The auth cookie is httpOnly, so the client cannot remove an invalid one itself.
- * Expire it, so that the client is not stuck with `401` responses (e.g. on a public form)
- * until the cookie expires.
+ * Remove a leftover auth cookie along with a `401`:
+ * it is httpOnly, so the client cannot remove it itself.
  */
 function clearInvalidCookie(req: Request, res: Response | undefined): void {
   if (req.cookies?.[TOKEN_KEY] && res?.clearCookie) {

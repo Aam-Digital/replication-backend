@@ -69,14 +69,17 @@ describe('CombinedAuthGuard', () => {
     expect(req.user).toBeUndefined();
   });
 
-  it('[GUARD] should treat the empty cookie left by a logout as no credentials', async () => {
-    const req: any = { headers: {}, cookies: { [TOKEN_KEY]: '' } };
+  it.each(['', 'some-jwt'])(
+    '[GUARD] should treat the auth cookie "%s" as no credentials',
+    async (cookie) => {
+      const req: any = { headers: {}, cookies: { [TOKEN_KEY]: cookie } };
 
-    await expect(guard.canActivate(contextFor(req).context)).resolves.toBe(
-      true,
-    );
-    expect(req.user).toBeUndefined();
-  });
+      await expect(guard.canActivate(contextFor(req).context)).resolves.toBe(
+        true,
+      );
+      expect(req.user).toBeUndefined();
+    },
+  );
 
   it('[GUARD] should reject an invalid (e.g. expired) Bearer token instead of treating the request as anonymous', async () => {
     const req = { headers: { authorization: 'Bearer expired.jwt.token' } };
@@ -98,8 +101,11 @@ describe('CombinedAuthGuard', () => {
     );
   });
 
-  it('[GUARD] should reject an invalid auth cookie and clear it', async () => {
-    const req = { headers: {}, cookies: { [TOKEN_KEY]: 'invalid-jwt' } };
+  it('[GUARD] should clear an auth cookie sent next to invalid credentials', async () => {
+    const req = {
+      headers: { authorization: 'Bearer expired.jwt.token' },
+      cookies: { [TOKEN_KEY]: 'some-jwt' },
+    };
     const { context, res } = contextFor(req);
 
     await expect(guard.canActivate(context)).rejects.toThrow(
