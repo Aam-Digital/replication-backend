@@ -1,7 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
-import { passportJwtSecret } from 'jwks-rsa';
+import { passportJwtSecret, SigningKeyNotFoundError } from 'jwks-rsa';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { firstValueFrom } from 'rxjs';
 import { CouchdbService } from '../../../couchdb/couchdb.service';
@@ -65,10 +65,24 @@ export class JwtBearerStrategy extends PassportStrategy(
       issuer,
       algorithms: ['RS256'],
       secretOrKeyProvider: passportJwtSecret({
+        // shorter than the client's own timeout, so that the cached key is used in time if Keycloak hangs
+        timeout: 5_000,
         cache: true,
+        // keep using a known key for about an hour while Keycloak is unreachable
+        cacheMaxAgeFallback: 60 * 60_000,
         rateLimit: true,
         jwksRequestsPerMinute: 5,
         jwksUri: `${issuer}/protocol/openid-connect/certs`,
+        // only an unknown key makes the token invalid (401)
+        handleSigningKeyError: (err, cb) =>
+          cb(
+            err instanceof SigningKeyNotFoundError
+              ? null
+              : new ServiceUnavailableException(
+                  'Login cannot be verified at the moment',
+                  { cause: err },
+                ),
+          ),
       }),
     });
   }

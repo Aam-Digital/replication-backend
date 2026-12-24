@@ -1,4 +1,9 @@
-import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ExecutionContext,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { setUser } from '@sentry/node';
 import { UserInfo } from '../../../restricted-endpoints/session/user-auth.dto';
@@ -134,6 +139,29 @@ describe('CombinedAuthGuard', () => {
     expect(req.user).toBe(user);
     expect(res.clearCookie).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['Basic', basicAuthGuard, new BadGatewayException()],
+    ['Bearer', jwtBearerGuard, new ServiceUnavailableException()],
+  ])(
+    '[GUARD] should pass on the error if %s credentials could not be checked, unless another credential is valid',
+    async (_name, failingGuard, outage) => {
+      jest.spyOn(failingGuard, 'canActivate').mockRejectedValue(outage);
+      const req = {
+        headers: { authorization: 'some credentials' },
+        cookies: { [TOKEN_KEY]: 'some-jwt' },
+      };
+
+      await expect(guard.canActivate(contextFor(req).context)).rejects.toBe(
+        outage,
+      );
+
+      jest.spyOn(jwtCookieGuard, 'canActivate').mockResolvedValue(true);
+      await expect(guard.canActivate(contextFor(req).context)).resolves.toBe(
+        true,
+      );
+    },
+  );
 
   it('[GUARD] should throw unauthorized exception if login is required', () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(true);

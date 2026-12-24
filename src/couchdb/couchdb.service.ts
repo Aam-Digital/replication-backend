@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import {
+  BadGatewayException,
   BadRequestException,
   HttpException,
   HttpStatus,
@@ -413,6 +414,10 @@ export class CouchdbService {
     ).pipe(map((res) => res.data));
   }
 
+  /**
+   * @throws UnauthorizedException only if CouchDB refused the credentials;
+   *   a `5xx` error if CouchDB could not check them
+   */
   login(username: string, password: string): Observable<UserInfo> {
     return this.httpService
       .get<SessionResponse>(`${this.databaseUrl}/_session`, {
@@ -423,8 +428,19 @@ export class CouchdbService {
       })
       .pipe(
         map((res) => res.data.userCtx),
-        catchError(() => {
-          throw new UnauthorizedException();
+        catchError((err) => {
+          const status: number | undefined = err?.status;
+          // 403: the account is locked
+          if (status === 401 || status === 403) {
+            throw new UnauthorizedException();
+          }
+          if (status !== undefined && status < 500) {
+            // this status is not about the request of the client
+            throw new BadGatewayException('CouchDB could not check the login', {
+              cause: err,
+            });
+          }
+          throw err;
         }),
       );
   }

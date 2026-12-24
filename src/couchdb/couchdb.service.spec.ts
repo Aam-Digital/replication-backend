@@ -5,12 +5,7 @@ import {
   CouchdbService,
 } from './couchdb.service';
 import { firstValueFrom, of, throwError } from 'rxjs';
-import {
-  BadRequestException,
-  HttpException,
-  HttpStatus,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { Readable } from 'stream';
@@ -201,14 +196,24 @@ describe('CouchdbService', () => {
     expect(response).toEqual({ name: 'username', roles: ['user_app'] });
   });
 
-  it('should throw unauthorized exception when the requests fails', () => {
-    jest
-      .spyOn(mockHttpService, 'get')
-      .mockReturnValue(throwError(() => new HttpException('error', 400)));
+  it.each([
+    { couchdb: 401, expected: 401 },
+    { couchdb: 403, expected: 401 }, // locked account
+    { couchdb: 404, expected: 502 },
+    { couchdb: 500, expected: 500 },
+    { couchdb: 502, expected: 502 },
+  ])(
+    'should answer a login with $expected if CouchDB responds $couchdb',
+    ({ couchdb, expected }) => {
+      jest
+        .spyOn(mockHttpService, 'get')
+        .mockReturnValue(throwError(() => new HttpException('error', couchdb)));
 
-    const response = firstValueFrom(service.login('user', 'wrong_pw'));
-    return expect(response).rejects.toBeInstanceOf(UnauthorizedException);
-  });
+      return expect(
+        firstValueFrom(service.login('user', 'pw')),
+      ).rejects.toMatchObject({ status: expected });
+    },
+  );
 
   describe('URL building', () => {
     it.each<[string | undefined, CouchdbPath | undefined, string]>([

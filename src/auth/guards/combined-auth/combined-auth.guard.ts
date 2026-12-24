@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  HttpException,
   Injectable,
   NestMiddleware,
 } from '@nestjs/common';
@@ -33,6 +34,9 @@ import { JwtCookieGuard } from '../jwt-cookie/jwt-cookie.guard';
  * answering it as anonymous user would give the client wrong data for its identity
  * (e.g. `_changes` reporting all its documents as lost permissions),
  * while a `401` tells the client to renew its session and retry.
+ *
+ * If credentials could not be checked (e.g. CouchDB or Keycloak is unavailable) and no other
+ * credential of the request is valid, the `5xx` error of that check is returned instead of a `401`.
  *
  * The middleware always throws an exception if the request is unauthenticated.
  *
@@ -99,12 +103,32 @@ export class CombinedAuthGuard implements CanActivate, NestMiddleware {
       .then(() => next());
   }
 
-  private authenticateViaGuards(context: ExecutionContext): Promise<boolean> {
-    return this.basicAuthGuard
-      .canActivate(context)
-      .catch(() => this.jwtCookieGuard.canActivate(context))
-      .catch(() => this.jwtBearerGuard.canActivate(context));
+  private async authenticateViaGuards(
+    context: ExecutionContext,
+  ): Promise<boolean> {
+    let outage: unknown;
+    let lastError: unknown;
+    for (const guard of [
+      this.basicAuthGuard,
+      this.jwtCookieGuard,
+      this.jwtBearerGuard,
+    ]) {
+      try {
+        return await guard.canActivate(context);
+      } catch (err) {
+        lastError = err;
+        if (isServerError(err)) {
+          outage ??= err;
+        }
+      }
+    }
+    throw outage ?? lastError;
   }
+}
+
+/** Whether the credentials could not be checked, as opposed to being invalid. */
+function isServerError(err: unknown): boolean {
+  return err instanceof HttpException && err.getStatus() >= 500;
 }
 
 /**
