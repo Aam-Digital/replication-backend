@@ -30,13 +30,16 @@ export const DEFAULT_DATABASE_MAX_SOCKETS = 50;
 export const MIN_DATABASE_TIMEOUT_MS = 55_000;
 
 /**
- * HTTP client options for all requests to CouchDB:
+ * Default HTTP client options for requests to CouchDB:
  *
  * - a request timeout, so that a hung CouchDB connection (e.g. half-open
  *   socket) fails the request and triggers retries instead of hanging the
  *   client forever
  * - keep-alive agents with a socket cap, so request bursts reuse
  *   connections instead of opening an unbounded number of new ones
+ *
+ * Uploads of files differ, see {@link CouchdbService.putStream}: their timeout only
+ * starts once the file was received, and they do not count towards the socket cap.
  */
 export function couchdbHttpOptions(
   configService: ConfigService,

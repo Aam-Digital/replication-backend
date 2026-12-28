@@ -8,7 +8,12 @@ import { firstValueFrom, of, throwError } from 'rxjs';
 import { BadRequestException, HttpException, HttpStatus } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
-import { Readable } from 'stream';
+import axios from 'axios';
+import { once } from 'events';
+import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
+import { AddressInfo } from 'net';
+import { PassThrough, Readable } from 'stream';
+import { setTimeout as sleep } from 'timers/promises';
 
 describe('CouchdbService', () => {
   let service: CouchdbService;
@@ -299,5 +304,87 @@ describe('CouchdbService', () => {
         expect(mockHttpService.axiosRef.request).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe('putStream', () => {
+    const TIMEOUT_MS = 200;
+    const BODY = 'file content';
+    let server: Server;
+    let uploadService: CouchdbService;
+
+    beforeEach(async () => {
+      server = createServer().listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const { port } = server.address() as AddressInfo;
+      uploadService = new CouchdbService(
+        new HttpService(axios.create({ timeout: TIMEOUT_MS })),
+        new ConfigService({
+          [CouchdbService.DATABASE_URL_ENV]: `http://127.0.0.1:${port}`,
+          [CouchdbService.DATABASE_USER_ENV]: username,
+          [CouchdbService.DATABASE_PASSWORD_ENV]: password,
+        }),
+      );
+    });
+
+    afterEach(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+
+    function createUpload() {
+      return Object.assign(new PassThrough(), {
+        headers: { 'content-length': `${BODY.length}` },
+      });
+    }
+
+    function putFile(upload: Readable) {
+      return firstValueFrom(
+        uploadService.putStream(
+          'app-attachments',
+          ['Child:1', 'photo'],
+          upload as IncomingMessage,
+        ),
+      );
+    }
+
+    it.each([
+      ['while it is sent', false],
+      ['before the request', true],
+    ])(
+      'should end the request if CouchDB does not answer after the body was read %s',
+      async (_, consumedBefore) => {
+        const connectionClosed = new Promise((resolve) =>
+          server.once('connection', (socket) => socket.once('close', resolve)),
+        );
+        const upload = createUpload();
+        upload.end(BODY);
+        if (consumedBefore) {
+          upload.resume();
+          await once(upload, 'close');
+        }
+
+        const error: HttpException = await putFile(upload).catch((err) => err);
+
+        expect(error).toBeInstanceOf(HttpException);
+        expect(error.getStatus()).toBe(HttpStatus.BAD_GATEWAY);
+        await connectionClosed;
+      },
+    );
+
+    it('should not limit the time for sending the body', async () => {
+      const answer = { ok: true, id: 'Child:1', rev: '1-a' };
+      server.on('request', (req: IncomingMessage, res: ServerResponse) => {
+        res.setHeader('content-type', 'application/json');
+        req.resume().on('end', () => res.end(JSON.stringify(answer)));
+      });
+      const upload = createUpload();
+      upload.write(BODY.slice(0, 4));
+
+      const result = putFile(upload);
+      await sleep(2 * TIMEOUT_MS);
+      upload.end(BODY.slice(4));
+
+      await expect(result).resolves.toEqual(answer);
+    });
   });
 });

@@ -19,4 +19,8 @@ export class NoopAuditService extends AuditService {
   async recordBulkWrite(): Promise<void> {
     // intentionally empty: auditing disabled
   }
+
+  async recordFileChange(): Promise<void> {
+    // intentionally empty: auditing disabled
+  }
 }

@@ -71,7 +71,10 @@ export class AuditRecordEntity {
    */
   rev?: string;
 
-  /** the written rev's parent, from the submitted doc's `_revisions` ancestry */
+  /**
+   * the written rev's parent, from the `_revisions` ancestry of the submitted doc
+   * or, for a file, of the stored attachments doc
+   */
   parentRev?: string;
 
   /** SERVER-set time (never trusted from the client body) */
@@ -83,6 +86,8 @@ export class AuditRecordEntity {
   /**
    * For create/update/delete: a jsondiffpatch delta (winning-rev -> written-rev).
    * For baseline: the full previous document (there is nothing to diff against).
+   * For a file (`database` is `<db>-attachments`): a delta of the file's details by
+   * property, compared to the parent revision of the attachments doc.
    */
   diff?: any;
 }

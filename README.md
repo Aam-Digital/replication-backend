@@ -126,6 +126,11 @@ from concurrent/multi-device edits are captured.
   `diff` of the change. The client's local `updated`/`created` metadata
   (`{ at, by }`) is kept inside the diff; only internal CouchDB noise (`_rev`,
   `_revisions`, `_conflicts`, `_attachments`) is excluded.
+- **Files:** uploading, replacing or removing a file (`<db>-attachments`) is
+  recorded in the audit database of its entity as well, e.g. `app-audit`, with
+  `database: "app-attachments"` and `operation: "update"`. The `diff` holds the
+  file's `content_type`, `length` and `digest` by field id, never its content.
+  A reader that replays the diffs of an entity has to leave these records out.
 - **Seamless activation:** the first change to an entity that has no prior audit
   record additionally emits a full-snapshot `baseline` record, so history is not
   lost when the feature is switched on for an existing system. No migration is
