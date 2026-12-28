@@ -77,6 +77,29 @@ describe('Attachment endpoints (e2e)', () => {
     ).toBe('internal-admin:internal-admin-pw');
   });
 
+  it.each([
+    ['application/json', '{ "a":  [1, 2] }\n'],
+    ['application/x-www-form-urlencoded', 'a=1&b=2'],
+  ])('passes on an uploaded %s file unread', async (contentType, content) => {
+    ctx.couch.clearRequestLog();
+    await request(ctx.app.getHttpServer())
+      .put('/app-attachments/Child:1/photo?rev=1-mock')
+      .set(...basicAuth('user', 'user-pw'))
+      .set('Content-Type', contentType)
+      .send(content)
+      .timeout(2000)
+      .expect(201);
+
+    const [forwarded] = ctx.couch.requestsFor(
+      'PUT',
+      '/app-attachments/Child%3A1/photo',
+    );
+    expect(forwarded.headers).toMatchObject({
+      'content-type': contentType,
+      'content-length': String(content.length),
+    });
+  });
+
   it('deletes an attachment when user may update the entity', async () => {
     await request(ctx.app.getHttpServer())
       .delete('/app-attachments/Note:1/file')
