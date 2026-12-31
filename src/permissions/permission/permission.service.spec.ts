@@ -347,10 +347,8 @@ describe('PermissionService', () => {
         .mockReturnValue([{ action: 'manage', subject: 'all' }]);
       jest
         .spyOn(mockCouchDBService, 'post')
-        .mockImplementation((_db, _path, body: any) =>
-          of({
-            rows: body.keys.map((id: string) => ({ id, doc: { _id: id } })),
-          }),
+        .mockReturnValue(
+          of({ rows: [allDocsRowFrom([auditRecord])(auditRecord._id)] }),
         );
     });
 
