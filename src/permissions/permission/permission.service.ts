@@ -16,6 +16,8 @@ import {
   entityDbOf,
   isAttachmentsDb,
 } from '../../couchdb/attachment-cleanup.service';
+import { isAuditDb } from '../../audit/audit.config';
+import { AuditRecordEntity } from '../../audit/audit-record.dto';
 import { ArrayItemMapper } from '../../common/json-array-filter';
 import { AllDocsResponse } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/all-docs.dto';
 import { DatabaseDocument } from '../../restricted-endpoints/replication/bulk-document/couchdb-dtos/bulk-docs.dto';
@@ -120,13 +122,44 @@ export function detectDocumentType(subject: DatabaseDocument): string {
   return subject._id.split(':')[0];
 }
 
-function isDesignDocWrite(action: Action, doc: DatabaseDocument): boolean {
-  return action !== 'read' && !!doc._id?.startsWith('_design/');
+export function isDesignDocId(id: string | undefined): boolean {
+  return !!id?.startsWith('_design/');
 }
 
 /** Checks `action` as well, because CASL ignores inverted rules of single actions for `manage`. */
 function canWriteDesignDoc(ability: DocumentAbility, action: Action): boolean {
   return ability.can('manage', '_design') && ability.can(action, '_design');
+}
+
+/**
+ * The decision for writes that do not depend on the rules for the doc itself:
+ * design docs, and the audit log, which nobody may change.
+ *
+ * Clients may add an index to an audit db, but no validation function: it could
+ * make CouchDB reject new audit records.
+ *
+ * @returns `undefined` if the rules for the doc decide
+ */
+function decideSpecialWrite(
+  ability: DocumentAbility,
+  db: string,
+  action: Action,
+  doc: DatabaseDocument,
+): boolean | undefined {
+  if (action === 'read') {
+    return undefined;
+  }
+  if (isDesignDocId(doc._id)) {
+    const blocksAuditRecords = isAuditDb(db) && 'validate_doc_update' in doc;
+    return !blocksAuditRecords && canWriteDesignDoc(ability, action);
+  }
+  if (
+    isAuditDb(db) ||
+    detectDocumentType(doc) === AuditRecordEntity.ENTITY_TYPE
+  ) {
+    return false;
+  }
+  return undefined;
 }
 
 /**
@@ -255,6 +288,7 @@ export class PermissionService {
    *
    * In every db, any write to a design doc needs `manage` permission for `_design`.
    * Conditions of the rules are not evaluated for this.
+   * The audit log is read-only for everyone, whatever the rules say.
    * Only `POST /<db>/_index` does not use this check: any logged-in user may create an
    * index for `_find`.
    */
@@ -271,8 +305,9 @@ export class PermissionService {
     const ability = this.getAbilityFor(user);
     const entities = await this.fetchExistingDocs(entityDbOf(db), docs);
     return (action, doc) => {
-      if (isDesignDocWrite(action, doc)) {
-        return canWriteDesignDoc(ability, action);
+      const decision = decideSpecialWrite(ability, db, action, doc);
+      if (decision !== undefined) {
+        return decision;
       }
       const entity = entities.get(doc._id!);
       if (!entity) {
@@ -297,9 +332,7 @@ export class PermissionService {
     }
     const ability = this.getAbilityFor(user);
     return (action, doc) =>
-      isDesignDocWrite(action, doc)
-        ? canWriteDesignDoc(ability, action)
-        : ability.can(action, doc);
+      decideSpecialWrite(ability, db, action, doc) ?? ability.can(action, doc);
   }
 
   /**
