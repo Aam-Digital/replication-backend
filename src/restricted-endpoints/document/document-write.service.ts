@@ -14,6 +14,7 @@ import {
 } from '../../couchdb/couchdb.service';
 import {
   DocumentAbility,
+  isDesignDocId,
   PermissionService,
 } from '../../permissions/permission/permission.service';
 import { AuditService } from '../../audit/audit.service';
@@ -69,13 +70,12 @@ export class DocumentWriteService {
     const beforeDoc = existingDoc ? structuredClone(existingDoc) : undefined;
 
     const action = requiredAction(document, existingDoc);
+    // For a design doc, the permission depends on its new content.
+    const docToCheck = isDesignDocId(docId)
+      ? document
+      : (existingDoc ?? document);
     if (
-      !(await this.permissionService.isAllowedTo(
-        action,
-        existingDoc ?? document,
-        user,
-        db,
-      ))
+      !(await this.permissionService.isAllowedTo(action, docToCheck, user, db))
     ) {
       throw new UnauthorizedException('unauthorized', 'User is not permitted');
     }

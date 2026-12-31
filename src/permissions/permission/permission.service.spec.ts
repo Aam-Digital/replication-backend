@@ -336,6 +336,45 @@ describe('PermissionService', () => {
     });
   });
 
+  describe('on the audit log', () => {
+    const auditRecord = { _id: 'AuditRecord:Child:1:2026-01-01:1-a' };
+    const index = { _id: '_design/index', views: {} };
+    const validation = { ...index, validate_doc_update: 'function () {}' };
+
+    beforeEach(() => {
+      jest
+        .spyOn(mockRulesService, 'getRulesForUser')
+        .mockReturnValue([{ action: 'manage', subject: 'all' }]);
+      jest
+        .spyOn(mockCouchDBService, 'post')
+        .mockReturnValue(
+          of({ rows: [allDocsRowFrom([auditRecord])(auditRecord._id)] }),
+        );
+    });
+
+    it.each<[string, DatabaseDocument, string, boolean, boolean]>([
+      // db, doc, description, may write, may read
+      ['app-audit', auditRecord, 'an audit record', false, true],
+      ['app-audit', { _id: 'Child:1' }, 'any other doc', false, true],
+      ['app', auditRecord, 'an audit record', false, true],
+      ['app-attachments', auditRecord, 'an audit record', false, true],
+      ['app', { _id: 'Child:1' }, 'any other doc', true, true],
+      ['app-audit', index, 'an index', true, true],
+      ['app-audit', validation, 'a validation function', false, true],
+      ['app', validation, 'a validation function', true, true],
+    ])(
+      'should decide for a user with all permissions in %s on %j (%s): write %s, read %s',
+      async (db, doc, _description, mayWrite, mayRead) => {
+        const can = await service.checkerFor(normalUser, db, [doc]);
+
+        expect(can('create', doc)).toBe(mayWrite);
+        expect(can('update', doc)).toBe(mayWrite);
+        expect(can('delete', doc)).toBe(mayWrite);
+        expect(can('read', doc)).toBe(mayRead);
+      },
+    );
+  });
+
   describe('fetchExistingDocs', () => {
     it.each<[string, unknown, string]>([
       ['an empty body', '', 'string, 0 characters'],

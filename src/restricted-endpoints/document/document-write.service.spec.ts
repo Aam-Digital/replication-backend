@@ -262,6 +262,26 @@ it.each([
   },
 );
 
+it.each([
+  ['_design/index', 'new'],
+  ['Child:1', 'existing'],
+])('checks the permission to update %s on the %s doc', async (_id, checked) => {
+  const docs: Record<string, object> = {
+    existing: { _id, _rev: '1-a', x: 1 },
+    new: { _id, _rev: '1-a', x: 2 },
+  };
+  const { service, permission } = makeService({ existingDoc: docs.existing });
+
+  await service.putDocument('app', _id, { ...docs.new }, user);
+
+  expect(permission.isAllowedTo).toHaveBeenCalledWith(
+    'update',
+    docs[checked],
+    user,
+    'app',
+  );
+});
+
 describe('updating a whole attachments doc', () => {
   const existingDoc = {
     _id: 'Child:1',

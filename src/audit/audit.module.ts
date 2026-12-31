@@ -20,13 +20,11 @@ import { NoopAuditService } from './noop-audit.service';
  * audit entries without each owning module re-importing it. Relies on the
  * (also global) CouchdbModule for database access.
  *
- * Audit records are protected by the permission engine, not a dedicated guard:
- * they are keyed with the `AuditRecord` subject prefix, so a single CASL rule
- * (`{ subject: "AuditRecord", action: "read" }`, granted to privileged roles
- * only) governs them. Reads are filtered by the proxy and any client write is
- * dropped (no rule grants create/update/delete on `AuditRecord`), while the
- * system's own audit writes use admin credentials directly against CouchDB and
- * bypass the permission-checked endpoints.
+ * Audit records are keyed with the `AuditRecord` subject prefix, so a single
+ * CASL rule (`{ subject: "AuditRecord", action: "read" }`, granted to privileged
+ * roles only) governs who may read them. `PermissionService` refuses any client
+ * write, whatever the rules say, while the system's own audit writes use admin
+ * credentials directly against CouchDB and bypass the permission-checked endpoints.
  */
 @Global()
 @Module({

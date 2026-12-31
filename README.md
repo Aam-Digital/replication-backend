@@ -131,16 +131,21 @@ from concurrent/multi-device edits are captured.
   lost when the feature is switched on for an existing system. No migration is
   needed.
 
-### Protection (read-only via the permission engine)
+### Protection (read-only for all clients)
 
-The `<db>-audit` database is reachable through the
-normal proxy and governed entirely by CASL on the `AuditRecord` subject:
+The `<db>-audit` database is reachable through the normal proxy, but only for reading:
 
 - The system's own audit writes use the proxy's admin credentials and are
   written **directly** to CouchDB via `CouchdbService`, bypassing the
   permission-checked endpoints, so recording always succeeds.
-- Any **client** write that targets a `AuditRecord:` document (to the audit DB
-  _or_ a forged one in the main app DB) is dropped.
+- Any **client** write to an audit DB, or to an `AuditRecord:` document in any other
+  DB, is refused. This is hard-coded and applies to all users, whatever the permission
+  config grants, also when `AUDIT_ENABLED` is off.
+- The only exception is indexes: users with `manage` permission for `_design` may write
+  design documents to an audit DB, but none with a validation function
+  (`validate_doc_update`), which could make CouchDB reject new audit records.
+- Only someone with direct access to CouchDB can change or remove records, e.g. to
+  fulfil an erasure request.
 - A client **read** of audit records is allowed only where a
   `{ subject: "AuditRecord", action: "read" }` rule is granted (the proxy filters
   reads via `ability.can('read', doc)`). This is what lets the history-viewing UI
@@ -149,7 +154,7 @@ normal proxy and governed entirely by CASL on the `AuditRecord` subject:
 > **Where the read rule lives:** the `AuditRecord` read rule is part of the
 > application's permission config (the `Config:Permissions` document managed in
 > ndb-core), granted to privileged roles only — not hard-coded here. Without it,
-> the audit DB is invisible and immutable to clients (default-deny), which is the
+> the audit DB is invisible to clients (default-deny), which is the
 > safe default.
 >
 > **Documented trade-off:** whole-document read rules do not strip individual
